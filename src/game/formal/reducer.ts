@@ -130,10 +130,13 @@ function cloneReplayCommandDraft(current:FormalWorld,shareAutonomy:boolean,share
  inheritMilitaryPower(current,w);return w;
 }
 /** These three handlers, lazy settlement and queue promotion write only this city, sequences and political cleanup. */
-function cloneReplayCityDraft(current:FormalWorld,index:number,shareCommandFacts:boolean):FormalWorld {
+const offlineReplayCityIndex=new WeakMap<FormalWorld,number>();
+function cloneReplayCityDraft(current:FormalWorld,index:number,shareCommandFacts:boolean,offline:boolean):FormalWorld {
  const draft=structuredClone({city:current.cities[index],sequences:current.sequences,politics:current.politics});
  const w={...current,...(!shareCommandFacts&&current.commandFacts?{commandFacts:structuredClone(current.commandFacts)}:{}),...(current.growthTasks?{growthTasks:structuredClone(current.growthTasks)}:{}),cities:current.cities.slice(),sequences:draft.sequences,commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
  copyHistory(current,w,true);w.cities[index]=draft.city;if(Object.hasOwn(current,'politics'))w.politics=draft.politics;
+ // A V95 draft survives migration by identity. Remember only the city it actually cloned.
+ if(offline&&current.economyVersion===95)offlineReplayCityIndex.set(w,index);
  inheritMilitaryPower(current,w);return w;
 }
 /** Eligible project funding and manual logistics share the same two-city write set.
@@ -187,7 +190,7 @@ function cloneOrderDraft(current:FormalWorld,order:FormalOrder,replay?:ReplayAdm
  if(type==='wonder.ship'||type==='logistics.dispatch'||type==='breakthrough.ship'){const draft=cloneReplayShippingDraft(current,order,replay);if(draft)return draft;}
  if(replay.shareCityDraft&&(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')){
   const index=current.cities.findIndex(city=>city.id===order.payload.cityId);
-  if(index>=0)return cloneReplayCityDraft(current,index,replay.shareCommandFacts);
+  if(index>=0)return cloneReplayCityDraft(current,index,replay.shareCommandFacts,replay.offline);
  }
  return cloneReplayCommandDraft(current,replay.shareAutonomy&&type!=='politics',replay.shareCommandFacts,replay.completedResearch);
 }
@@ -246,7 +249,9 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
  const p=order.payload;
  let offlineDraftScheduler:EventScheduler|undefined;
  if(order.issuerId===w.playerFactionId)syncGrowthTasks(w);
- const city=spatial(w).cities.get(p.cityId);
+ const narrowIndex=offlineReplayCityIndex.get(w);
+ const narrowCity=narrowIndex===undefined?undefined:w.cities[narrowIndex];
+ const city=narrowCity?.id===p.cityId?narrowCity:spatial(w).cities.get(p.cityId);
  if(p.type!=='player.rebirth'&&p.type!=='player.end'&&p.type!=='campaign.configure'&&(!city||city.ownerFactionId!==order.issuerId))return reject('只能操作自己實際控制的城市。');
  if(city&&!worldPaused(w)&&p.type!=='campaign.configure')settleCity(w,city);
  if(p.type==='player.rebirth'||p.type==='player.end'){try{const scheduler=replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events);applyExtinctionCommand(w,city,order,p,scheduler);w.events=scheduler.snapshot();

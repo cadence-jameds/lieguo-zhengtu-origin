@@ -219,8 +219,10 @@ def accepts(path, predecessor, root=ROOT):
     changes, grants = exact_scope()
     target = root / path
     from exact_route_reuse_successor import continues_file
+    from offline_city_draft_successor import continues_file as continues_city_draft
     return predecessor in grants[path] and target.is_file() and (
         sha(target.read_bytes()) == changes[path]['after'] or continues_file(path, changes[path]['after'], root)
+        or continues_city_draft(path, changes[path]['after'], root)
     )
 
 
@@ -232,7 +234,8 @@ def validate(root=ROOT):
     for path, change in changes.items():
         target = root / path
         from exact_route_reuse_successor import continues_file
-        assert target.is_file() and (sha(target.read_bytes()) == change['after'] or continues_file(path, change['after'], root)), ('Unpinned late-game implementation', path)
+        from offline_city_draft_successor import continues_file as continues_city_draft
+        assert target.is_file() and (sha(target.read_bytes()) == change['after'] or continues_file(path, change['after'], root) or continues_city_draft(path, change['after'], root)), ('Unpinned late-game implementation', path)
     assert accepts_adapter(BOUNDARY, previous(BASE, BOUNDARY), root), 'Unpinned late-game projection adapter'
     return {'changes': changes}
 
