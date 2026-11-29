@@ -118,3 +118,29 @@ it('keeps the released base carry display for a zero-load unit and both supply v
   expect(details.closest('details')?.textContent).toContain('每名基礎負重 '+carry('baggage'));
  }finally{await act(async()=>root.unmount());box.remove();displayClock.stop();vi.unstubAllGlobals();}
 });
+
+for(const tier of ['elite','modern'] as const)it(`requires review when an open 0050-person order changes to ${tier}`,async()=>{
+ const {w,city,f,elite}=fixture(),box=document.createElement('div'),root=createRoot(box),issue=vi.fn();
+ document.body.append(box);vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+ const render=(world:typeof w)=>root.render(<ArmyView world={world} city={world.cities[0]} issue={issue} busy={false} mobile/>);
+ try{
+  await act(async()=>render(w));
+  await act(async()=>box.querySelector<HTMLButtonElement>('[data-recruit-line="militia"]')!.click());
+  const dialog=box.querySelector('dialog')!,input=dialog.querySelector<HTMLInputElement>('input[aria-label="招募數量"]')!;
+  await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'0050');input.dispatchEvent(new Event('input',{bubbles:true}));});
+  expect(input.value).toBe('0050');
+  const next=structuredClone(w);
+  if(tier==='elite'){next.factions[0].techIds=[...f.techIds,elite.eliteTech!];next.cities[0].economy!.milestones.push(elite.milestone);}
+  else next.factions[0].reverseEngineering=['modern.militia'];
+  await act(async()=>render(next));
+  const button=dialog.querySelector<HTMLButtonElement>('button.primary')!;
+  expect(input.value).toBe('0050');
+  const effective=tier==='elite'?elite:UNIT_CATALOG['modern.militia'];
+  await act(async()=>button.click());
+  expect(issue).not.toHaveBeenCalled();
+  expect(dialog.textContent).toContain(effective.name);
+  expect(button.textContent).toContain(effective.name);
+  await act(async()=>button.click());
+  expect(issue).toHaveBeenCalledExactlyOnceWith({type:'military.recruit',cityId:city.id,unitId:tier==='elite'?'militia':'modern.militia',count:50});
+ }finally{await act(async()=>root.unmount());box.remove();displayClock.stop();vi.unstubAllGlobals();}
+});
