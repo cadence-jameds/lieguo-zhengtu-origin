@@ -54,4 +54,5 @@ def accepts(path, predecessor, root=ROOT):
     if source.is_file() and sha(source.read_bytes()) == RESULTS[path]:
         return True
     from hud_pictogram_successor import accepts as hud
-    return hud(path, RESULTS[path], root)
+    from administration_tech_successor import accepts as administration
+    return hud(path, RESULTS[path], root) or administration(path, RESULTS[path], root)
