@@ -183,10 +183,31 @@ function cloneReplayShippingDraft(current:FormalWorld,order:FormalOrder,replay:R
  w.cities[source]=sourceDraft;w.cities[destination]=destinationDraft;
  copyHistory(current,w,true);inheritMilitaryPower(current,w);return w;
 }
+/** First slice: only AI wild raids in the isolated offline reducer. No
+ * protection changes or edits to existing armies. Common reconciliation
+ * still runs on private project/politics/victory roots and the same scheduler. */
+function cloneReplayWildRaidDraft(current:FormalWorld,order:FormalOrder,replay:ReplayAdmission):FormalWorld|undefined{
+ const p=order.payload;
+ if(p.type!=='army.dispatch'||p.target.kind!=='wild'||p.mission!=='raid'||p.wonderPriority||
+    order.issuerId===current.playerFactionId||!replay.offline||!replay.shippingPlainGraph||
+    !replay.shareCityDraft||!replay.shareAutonomy||!replay.shareCommandFacts||current.economyVersion!==95)return;
+ const index=current.cities.findIndex(c=>c.id===p.cityId&&c.ownerFactionId===order.issuerId);
+ if(index<0)return;
+ const {city,...privateRoots}=structuredClone({city:current.cities[index],sequences:current.sequences,politics:current.politics,
+  growthTasks:current.growthTasks,victory:current.victory,largeProjects:current.largeProjects});
+ const w={...current,...privateRoots,cities:current.cities.slice(),armies:current.armies.slice(),
+  commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
+ for(const root of ['politics','growthTasks','victory'] as const)if(!Object.hasOwn(current,root))delete w[root];
+ if(current.combat)w.combat={...current.combat,receipts:current.combat.receipts.slice()};
+ w.cities[index]=city;
+ offlineReplayCityIndex.set(w,index);
+ copyHistory(current,w,true);inheritMilitaryPower(current,w);return w;
+}
 function cloneOrderDraft(current:FormalWorld,order:FormalOrder,replay?:ReplayAdmission):FormalWorld {
  if(!replay)return cloneWorldDraft(current);
  if(replay.fullCommandClone)return cloneWorldDraft(current);
  const type=order.payload.type;
+ if(type==='army.dispatch'){const draft=cloneReplayWildRaidDraft(current,order,replay);if(draft)return draft;}
  if(type==='wonder.ship'||type==='logistics.dispatch'||type==='breakthrough.ship'){const draft=cloneReplayShippingDraft(current,order,replay);if(draft)return draft;}
  if(replay.shareCityDraft&&(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')){
   const index=current.cities.findIndex(city=>city.id===order.payload.cityId);
