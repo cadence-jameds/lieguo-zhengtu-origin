@@ -113,6 +113,29 @@ class LateGameSuccessorTests(unittest.TestCase):
         self.assertTrue(gate.accepts(REDUCER, historical, self.root))
         self.assertTrue(gate.validate(self.root))
 
+    def test_offline_outcome_sharing_needs_exact_predecessor_path_and_bytes(self):
+        from offline_ledger_outcome_successor import LEDGER, PREDECESSOR, CANDIDATE, continues_file
+        target = self.root / LEDGER
+        current = target.read_bytes()
+        changes, grants = gate.exact_scope()
+        historical = changes[LEDGER]['before']
+        self.assertEqual(changes[LEDGER]['after'], PREDECESSOR)
+        self.assertIn(historical, grants[LEDGER])
+        self.assertEqual(gate.sha(current), CANDIDATE)
+        self.assertTrue(continues_file(LEDGER, PREDECESSOR, self.root))
+        self.assertFalse(continues_file(LEDGER, historical, self.root))
+        self.assertFalse(continues_file('src/game/formal/reducer.ts', PREDECESSOR, self.root))
+        self.assertTrue(gate.accepts(LEDGER, historical, self.root))
+        target.write_bytes(current + b'\n')
+        self.assertFalse(gate.accepts(LEDGER, historical, self.root))
+        with self.assertRaisesRegex(AssertionError, LEDGER):
+            gate.validate(self.root)
+        target.write_bytes(gate.previous(gate.REPLAY_IMPLEMENTATION, LEDGER))
+        self.assertEqual(gate.sha(target.read_bytes()), PREDECESSOR)
+        self.assertFalse(continues_file(LEDGER, PREDECESSOR, self.root))
+        self.assertTrue(gate.accepts(LEDGER, historical, self.root))
+        self.assertTrue(gate.validate(self.root))
+
     def test_tampering_fails_even_when_new_source_has_no_predecessor(self):
         for path in sorted({'src/game/formal/economy.ts', 'src/game/formal/logisticsRoute.ts'} | gate.CHILD_SOURCES | gate.RESEARCH_SOURCES):
             target = self.root / path
