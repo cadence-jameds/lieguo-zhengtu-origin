@@ -122,8 +122,10 @@ export function commandHistory(w:FormalWorld):CommandReceipt[]{
 export function copyHistory(source:FormalWorld,target:FormalWorld,shareReadonlyRows=false){
  if(source.ledger){
   const proof=worldLedger(source),tail=shareReadonlyRows?source.ledger.pending.slice():source.ledger.pending.map(r=>({...r}));
-  bindLedger(target,proof,tail,structuredClone(source.ledger.outcomes??[]));
   const parent=shareReadonlyRows?boundReplayPending(source):undefined;
+  const outcomes=source.ledger.outcomes??[];
+  // Rows stay unmodified until final offline normalization, after adoption ends.
+  bindLedger(target,proof,tail,parent&&!parent.parent?outcomes.slice():structuredClone(outcomes));
   if(parent&&!parent.parent)replayPending.set(target,{tail,known:parent.known,length:tail.length,prefix:tail.length,parent});
  }else target.commandReceipts=shareReadonlyRows?source.commandReceipts.slice():source.commandReceipts.map(r=>({...r}));
  return target;
