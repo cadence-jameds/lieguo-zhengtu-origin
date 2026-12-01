@@ -1,3 +1,4 @@
+import type {BuildingKind} from './formal/catalogB3';
 import {GameNotices} from './presentation/GameNotices';
 import {LocalCampaignManager} from './LocalCampaignManager';
 import {Fragment} from 'react';
@@ -67,8 +68,9 @@ export default function GameApp(){
  const navigationReminders:NavigationReminders<View>={tasks:{count:taskReadyCount,attention:taskReadyCount>0},reports:{count:engine.reportStatus?.unread??0,attention:(engine.reportStatus?.alerts??0)>0}};
  const [quickPreference,setQuickPreference]=useQuickPreference();
  const [centerRequest,setCenterRequest]=useState(0),[armyMarchRequest,setArmyMarchRequest]=useState(0);
+ const [buildingRequest,setBuildingRequest]=useState<{cityId:CityId;kind:BuildingKind}>();
  const fileInput=useRef<HTMLInputElement>(null),waiting=useRef('');
- const clearPresentationDrafts=useCallback(()=>{setSelectedCity(undefined);setMapPoint(undefined);setTargetPoint(undefined);setArmyTarget(undefined);setArmyMarchRequest(0);setCenterRequest(0);setRename(false);setCityName('');setRestoreId(null);setResource(null);setPendingImport(null);setMore(false);setCustomizeNavigation(false);setView('city');},[]);
+ const clearPresentationDrafts=useCallback(()=>{setSelectedCity(undefined);setMapPoint(undefined);setTargetPoint(undefined);setArmyTarget(undefined);setArmyMarchRequest(0);setCenterRequest(0);setBuildingRequest(undefined);setRename(false);setCityName('');setRestoreId(null);setResource(null);setPendingImport(null);setMore(false);setCustomizeNavigation(false);setView('city');},[]);
  usePresentationScopeReset(engine.previewBranch,clearPresentationDrafts);
  const owned=useMemo(()=>world?spatial(world).owned(world.playerFactionId):[],[world]),homeId=owned.find(c=>c.id===selectedCity)?.id??owned[0]?.id,homeSelector=useMemo(()=>cityScreenSelector(homeId),[homeId]),homeWorld=usePresentationSelector(engine.presentationStore,homeSelector),home=useMemo(()=>homeWorld&&homeId?citySnapshot(homeWorld,homeId):undefined,[homeWorld,homeId]),f=world?.factions.find(f=>f.id===world.playerFactionId);
  const [entryAssets,setEntryAssets]=useState<string[]|null>(null);
@@ -80,6 +82,8 @@ export default function GameApp(){
  useEffect(()=>{if(entryAssets&&artLoader.progress(entryAssets).remaining===0){setEntryAssets(null);setFresh(false);setEntered(true);}},[entryAssets,artVersion]);
  const openRename=useCallback(()=>{if(home){setCityName(home.name);setRename(true);}},[home?.name]);
  const centerOpened=useCallback(()=>setCenterRequest(0),[]);
+ const buildingOpened=useCallback(()=>setBuildingRequest(undefined),[]);
+ const openRecruitBuilding=useCallback((kind:BuildingKind)=>{if(homeId){setBuildingRequest({cityId:homeId,kind});setMore(false);setView('city');}},[homeId]);
  const selectMapCity=useCallback((id:CityId)=>{setSelectedCity(id);setView('city');setMapPoint(undefined);setMore(false);setArmyMarchRequest(0);setTargetPoint(undefined);},[]);
  const selectMapLand=useCallback((p:{x:number;y:number})=>{setArmyTarget(undefined);setTargetPoint(p);setView('army');},[]);
 
@@ -107,8 +111,8 @@ export default function GameApp(){
  const props={world,city:home,issue:engine.issue,busy:engine.inputBusy||updates.updating},p=netProduction(world,home);
  return <Fragment key={engine.previewBranch}><PresentationStoreContext.Provider value={engine.presentationStore}><PreviewBranchContext.Provider value={String(engine.previewBranch??'unknown')}><TargetIntelContext.Provider value={engine.readCityIntel}><Shell world={world} city={home} cities={owned} mobile={mobile} view={view} onEra={()=>{navigate('city');setCenterRequest(n=>n+1);}} onView={navigate} onCity={id=>{setSelectedCity(id);setCityName('');setTargetPoint(undefined);}} onHome={()=>setEntered(false)} onResource={setResource} onMore={()=>setMore(true)} moreOpen={more} mobileShortcuts={shortcuts} navigationReminders={navigationReminders} busy={busy||updates.updating} unread={engine.reportStatus?.unread??0} alerts={engine.reportStatus?.alerts??0}>
  {view==='map'&&<FormalWorldMap key={engine.previewBranch} mobile={mobile} world={world} focusPoint={mapPoint} focusCityId={homeId} onSelect={selectMapCity} issue={engine.issue} busy={engine.inputBusy||updates.updating} onSettle={selectMapLand}/>}
- {view==='city'&&<div className="view-scroll city-view"><ConnectedCityPanel store={engine.presentationStore} cityId={home.id} onNavigate={setView} centerRequest={centerRequest} onCenterOpened={centerOpened} issue={engine.issue} busy={engine.inputBusy||updates.updating} mobile={mobile} onRename={openRename}/></div>}
- {view==='research'&&<ResearchView {...props} mobile={mobile}/>}{view==='army'&&<ArmyView key={home.id+':'+JSON.stringify(armyTarget)+':'+armyMarchRequest+':'+(targetPoint?targetPoint.x+','+targetPoint.y:'')} {...props} mobile={mobile} initialMarch={armyMarchRequest>0} armyTarget={armyTarget} targetPoint={targetPoint} onMap={p=>{setMapPoint(p);setArmyTarget(undefined);setTargetPoint(undefined);setView('map');}}/>}
+ {view==='city'&&<div className="view-scroll city-view"><ConnectedCityPanel store={engine.presentationStore} cityId={home.id} onNavigate={setView} centerRequest={centerRequest} onCenterOpened={centerOpened} buildingRequest={buildingRequest?.cityId===home.id?buildingRequest.kind:undefined} onBuildingOpened={buildingOpened} issue={engine.issue} busy={engine.inputBusy||updates.updating} mobile={mobile} onRename={openRename}/></div>}
+ {view==='research'&&<ResearchView {...props} mobile={mobile}/>}{view==='army'&&<ArmyView key={home.id+':'+JSON.stringify(armyTarget)+':'+armyMarchRequest+':'+(targetPoint?targetPoint.x+','+targetPoint.y:'')} {...props} mobile={mobile} onPrerequisite={openRecruitBuilding} initialMarch={armyMarchRequest>0} armyTarget={armyTarget} targetPoint={targetPoint} onMap={p=>{setMapPoint(p);setArmyTarget(undefined);setTargetPoint(undefined);setView('map');}}/>}
  {view==='diplomacy'&&<PoliticsView {...props} onLegion={()=>navigate('legion')}/>}
  {view==='legion'&&<PoliticalCommunityView {...props} onWorld={()=>navigate('diplomacy')} reports={engine.reports} reportFilter={engine.reportData?.filter} send={engine.send}/>}
  {view==='reports'&&<FormalReportsView world={world} busy={busy||updates.updating} rows={engine.reports} data={engine.reportData} epoch={engine.reportEpoch} status={engine.reportStatus} send={engine.send} onMap={p=>{setMapPoint(p);setView('map');}}/>}
