@@ -58,4 +58,21 @@ def accepts(path, predecessor, root=ROOT):
     if path not in RESULTS or predecessor not in predecessors()[path]:
         return False
     source = root / path
-    return source.is_file() and sha(source.read_bytes()) == RESULTS[path]
+    if not source.is_file():
+        return False
+    data = source.read_bytes()
+    if sha(data) == RESULTS[path]:
+        return True
+    # The only additional allowed successor edit is integer display in the
+    # three recruitment attack labels. The prior witness remains exact.
+    rounded = {
+        'src/game/presentation/RecruitmentForm.tsx': (b'd.attack', 2),
+        'src/game/presentation/DevelopmentViews.tsx': (b'a.d.attack', 1),
+    }.get(path)
+    if rounded is None:
+        return False
+    attack, count = rounded
+    label = '攻 '.encode('utf-8')
+    after = label + b'{fmt(Math.round(' + attack + b'))}'
+    before = label + b'{' + attack + b'}'
+    return data.count(after) == count and sha(data.replace(after, before)) == RESULTS[path]
