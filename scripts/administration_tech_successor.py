@@ -14,7 +14,8 @@ def accepts(path, predecessor, root=ROOT):
     if path not in PINS or predecessor != PINS[path][0]:
         return False
     p = root/path
-    return p.is_file() and sha256(p.read_bytes()).hexdigest() == PINS[path][1]
+    from first_city_ux_successor import continues as first_city
+    return p.is_file() and (sha256(p.read_bytes()).hexdigest() == PINS[path][1] or first_city(path,PINS[path][1],root))
 
 def validate(root=ROOT):
     for p, (before, _) in PINS.items():

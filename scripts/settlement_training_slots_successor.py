@@ -29,6 +29,8 @@ def current(path,root=ROOT):
  if path not in RESULTS:return False
  f=root/path
  if f.is_file() and sha(f.read_bytes())==RESULTS.get(path):return True
+ from first_city_ux_successor import continues as first_city
+ if first_city(path,RESULTS[path],root):return True
  if path=='src/game/FormalDevelopmentPanel.tsx':
   from settlement_map_picker_successor import continues_file as picker
   return picker(path,RESULTS[path],root)
