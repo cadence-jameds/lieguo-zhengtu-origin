@@ -245,5 +245,12 @@ def validate(root=ROOT):
 
 if __name__ == '__main__':
     record = validate()
-    print(json.dumps(record) if '--boundary-record' in sys.argv else
-          f'PASS: exact late-game implementation at {IMPLEMENTATION} and cooperation child {CHILD_IMPLEMENTATION} and completed-research successor {RESEARCH_IMPLEMENTATION} with historical gates unchanged.')
+    if '--boundary-record' in sys.argv:
+        from wild_respawn_selection_successor import CANDIDATE, PREDECESSOR, WILD_LIFECYCLE, accepts as wild_respawn
+        # Do not modify the historical adapter or its record. Admit only the
+        # tested single-file optimization from the exact pinned predecessor.
+        if wild_respawn(WILD_LIFECYCLE, PREDECESSOR, ROOT):
+            record = {'changes': {**record['changes'], WILD_LIFECYCLE: {'before': PREDECESSOR, 'after': CANDIDATE}}}
+        print(json.dumps(record))
+    else:
+        print(f'PASS: exact late-game implementation at {IMPLEMENTATION} and cooperation child {CHILD_IMPLEMENTATION} and completed-research successor {RESEARCH_IMPLEMENTATION} with historical gates unchanged.')
