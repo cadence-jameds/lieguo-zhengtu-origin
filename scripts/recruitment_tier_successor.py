@@ -61,6 +61,8 @@ def accepts(path, predecessor, root=ROOT):
     if not source.is_file():
         return False
     data = source.read_bytes()
+    from first_city_ux_successor import exact_predecessor
+    data = exact_predecessor(path, data) or data
     if sha(data) == RESULTS[path]:
         return True
     # The only additional allowed successor edit is integer display in the

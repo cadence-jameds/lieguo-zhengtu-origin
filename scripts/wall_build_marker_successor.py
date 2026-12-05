@@ -14,8 +14,10 @@ TRAINING_RESULT = '9cc44538f65220cd889194bb2d218af775549040234b94c5c743b3d8de056
 COMBINED_RESULT = '6a08268930ece51aa9d045b2dd27fd7ed8658c56787ab7639b6046925cdc4235'
 
 def continues_training_scene(path, predecessor, root=ROOT):
+    from first_city_ux_successor import continues as first_city
     return (path == SCENE and predecessor == TRAINING_RESULT
-            and (root/path).is_file() and sha((root/path).read_bytes()) == COMBINED_RESULT)
+            and (root/path).is_file() and (sha((root/path).read_bytes()) == COMBINED_RESULT
+                                         or first_city(path,COMBINED_RESULT,root)))
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
