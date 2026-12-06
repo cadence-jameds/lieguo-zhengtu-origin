@@ -71,7 +71,10 @@ export function chooseEconomic(choices:Choice[],a:Agent,seed:number,city:FormalC
  const eligible=choices.filter(q=>resourceKeys.every(r=>q.cost[r]<=budget[r]));
  return eligible.sort((x,y)=>y.score-x.score||JSON.stringify(x.command).localeCompare(JSON.stringify(y.command),'en'))[Math.floor(aiRandom(seed,a.factionId,a.decisions+40)*Math.min(3,eligible.length))]?.command;
 }
-export type Submit=(w:FormalWorld,order:unknown)=>import('./model').FormalTransition;
+export type Submit=((w:FormalWorld,order:unknown)=>import('./model').FormalTransition)&{
+ /** Internal replay only; undefined keeps the full snapshot and replacement path. */
+ submitWithJournal?: (w:FormalWorld,order:import('./model').FormalOrder,s:EventScheduler)=>import('./model').FormalTransition|undefined;
+};
 /** Incremental presence index only; the reducer remains authoritative for fingerprints/dispositions.
  * Rebuild if a prefix is replaced, so Recovery/test inputs cannot reuse a stale index. */
 const autonomousReceipts=new WeakMap<FormalWorld,{indexed:number;last:unknown;ids:Set<string>}>();
@@ -92,10 +95,12 @@ export function submitAutonomous(w:FormalWorld,s:EventScheduler,e:FormalEvent,fa
   if(!hasAutonomousReceipt(w,id)&&autonomousDispatchReason(w,factionId,commands[i],floors)){
    if(w.autonomy)w.autonomy.rejected++;continue;
   }
-  w.events=s.snapshot();
-  const t=submit(w,{commandId:id,campaignId:w.campaignId,issuerId:factionId,issuedWorldTime:w.time,expectedRevision:w.revision,payload:commands[i]});
+  const order={commandId:id,campaignId:w.campaignId,issuerId:factionId,issuedWorldTime:w.time,expectedRevision:w.revision,payload:commands[i]};
+  const journal=submit.submitWithJournal?.(w,order,s);
+  let t=journal;
+  if(!t){w.events=s.snapshot();t=submit(w,order);}
   if(t.ack?.status==='committed'){
-   adoptReplayPendingMembership(w,t.world);Object.assign(w,t.world);inheritMilitaryPower(t.world,w);invalidateEndgameIntel(w);invalidateSpatial(w);s.replace(w.events);if(w.autonomy)w.autonomy.accepted++;
+   adoptReplayPendingMembership(w,t.world);Object.assign(w,t.world);inheritMilitaryPower(t.world,w);invalidateEndgameIntel(w);invalidateSpatial(w);if(!journal)s.replace(w.events);if(w.autonomy)w.autonomy.accepted++;
    reports.push(...t.reports.filter(r=>r.ownerFactionId===w.playerFactionId));
   }else{if(t.ack)recordOriginalRejection(w,{commandId:id,campaignId:w.campaignId,issuerId:factionId,issuedWorldTime:w.time,expectedRevision:w.revision,payload:commands[i]},t.ack);if(t.ack?.status!=='duplicate'&&w.autonomy)w.autonomy.rejected++;}
  }

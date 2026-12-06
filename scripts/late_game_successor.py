@@ -210,6 +210,9 @@ def accepts_adapter(path, before, root=ROOT):
 
 
 def accepts(path, predecessor, root=ROOT):
+    from offline_city_queue_journal_successor import SCHEDULER, continues_file as continues_queue
+    if path == SCHEDULER and continues_queue(path, predecessor, root):
+        return True
     if path == BOUNDARY:
         base_bytes = previous(BASE, BOUNDARY)
         return predecessor == sha(base_bytes) and accepts_adapter(path, base_bytes, root)
@@ -219,26 +222,31 @@ def accepts(path, predecessor, root=ROOT):
     changes, grants = exact_scope()
     target = root / path
     from exact_route_reuse_successor import continues_file
-    from offline_city_draft_successor import continues_file as continues_city_draft
+    from offline_city_draft_successor import CITY_DISPATCH_CANDIDATE, PREDECESSOR as CITY_DRAFT_PREDECESSOR, continues_file as continues_city_draft
     from offline_ledger_outcome_successor import continues_file as continues_outcome_reuse
     return predecessor in grants[path] and target.is_file() and (
         sha(target.read_bytes()) == changes[path]['after'] or continues_file(path, changes[path]['after'], root)
         or continues_city_draft(path, changes[path]['after'], root)
         or continues_outcome_reuse(path, changes[path]['after'], root)
+        or continues_queue(path, changes[path]['after'], root)
+        # The reducer's immediately preceding production bytes were already
+        # admitted by the exact city-dispatch continuation of this record.
+        or changes[path]['after'] == CITY_DRAFT_PREDECESSOR and continues_queue(path, CITY_DISPATCH_CANDIDATE, root)
     )
 
 
 def validate(root=ROOT):
     from special_unit_portraits_successor import validate as validate_portraits
+    from offline_city_queue_journal_successor import continues_file as continues_queue
     if root == ROOT:
         validate_portraits(root)
     changes, _ = exact_scope()
     for path, change in changes.items():
         target = root / path
         from exact_route_reuse_successor import continues_file
-        from offline_city_draft_successor import continues_file as continues_city_draft
+        from offline_city_draft_successor import CITY_DISPATCH_CANDIDATE, PREDECESSOR as CITY_DRAFT_PREDECESSOR, continues_file as continues_city_draft
         from offline_ledger_outcome_successor import continues_file as continues_outcome_reuse
-        assert target.is_file() and (sha(target.read_bytes()) == change['after'] or continues_file(path, change['after'], root) or continues_city_draft(path, change['after'], root) or continues_outcome_reuse(path, change['after'], root)), ('Unpinned late-game implementation', path)
+        assert target.is_file() and (sha(target.read_bytes()) == change['after'] or continues_file(path, change['after'], root) or continues_city_draft(path, change['after'], root) or continues_outcome_reuse(path, change['after'], root) or continues_queue(path, change['after'], root) or change['after'] == CITY_DRAFT_PREDECESSOR and continues_queue(path, CITY_DISPATCH_CANDIDATE, root)), ('Unpinned late-game implementation', path)
     assert accepts_adapter(BOUNDARY, previous(BASE, BOUNDARY), root), 'Unpinned late-game projection adapter'
     return {'changes': changes}
 
@@ -251,6 +259,9 @@ if __name__ == '__main__':
         # tested single-file optimization from the exact pinned predecessor.
         if wild_respawn(WILD_LIFECYCLE, PREDECESSOR, ROOT):
             record = {'changes': {**record['changes'], WILD_LIFECYCLE: {'before': PREDECESSOR, 'after': CANDIDATE}}}
+        from offline_city_queue_journal_successor import PINS, SCHEDULER, SCHEDULER_BEFORE, continues_file as continues_queue
+        if continues_queue(SCHEDULER, SCHEDULER_BEFORE, ROOT):
+            record = {'changes': {**record['changes'], SCHEDULER: {'before': SCHEDULER_BEFORE, 'after': PINS[SCHEDULER][1]}}}
         print(json.dumps(record))
     else:
         print(f'PASS: exact late-game implementation at {IMPLEMENTATION} and cooperation child {CHILD_IMPLEMENTATION} and completed-research successor {RESEARCH_IMPLEMENTATION} with historical gates unchanged.')

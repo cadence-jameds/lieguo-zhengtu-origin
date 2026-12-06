@@ -95,7 +95,7 @@ class LateGameSuccessorTests(unittest.TestCase):
     def test_offline_city_draft_requires_exact_bytes_and_path_specific_predecessor(self):
         from offline_city_draft_successor import CITY_DISPATCH_CANDIDATE, REDUCER, PREDECESSOR, WILD_RAID_CANDIDATE, continues_file
         target = self.root / REDUCER
-        candidate = target.read_bytes()
+        candidate = gate.previous('68801cd691b9554e2af6ba454fc1b1272f267a6e', REDUCER)
         historical = gate.exact_scope()[0][REDUCER]['before']
         self.assertEqual(gate.sha(candidate), CITY_DISPATCH_CANDIDATE)
         prior = gate.previous('f49a8d59931648f821112afb7b34f0528da557fe', REDUCER)
@@ -118,6 +118,32 @@ class LateGameSuccessorTests(unittest.TestCase):
         self.assertFalse(continues_file(REDUCER, PREDECESSOR, self.root))
         self.assertTrue(gate.accepts(REDUCER, historical, self.root))
         self.assertTrue(gate.validate(self.root))
+
+    def test_offline_queue_journal_requires_exact_path_and_prior_bytes(self):
+        from offline_city_queue_journal_successor import BASE, PINS, SCHEDULER, continues_file
+        historical = gate.exact_scope()[0]
+        for path, (before, after) in PINS.items():
+            target = self.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            exact = (gate.ROOT / path).read_bytes()
+            target.write_bytes(exact)
+            upstream = historical[path]['before'] if path in historical else before
+            self.assertEqual(gate.sha(gate.previous(BASE, path)), before)
+            self.assertEqual(gate.sha(exact), after)
+            self.assertTrue(continues_file(path, before, self.root))
+            self.assertTrue(gate.accepts(path, upstream, self.root))
+            self.assertFalse(continues_file(path, after, self.root))
+            self.assertFalse(gate.accepts(path, '0' * 64, self.root))
+            wrong = next(p for p in PINS if p != path)
+            self.assertFalse(continues_file(path, PINS[wrong][0], self.root))
+            self.assertFalse(continues_file('src/game/formal/model.ts', before, self.root))
+            target.write_bytes(exact + b'\n')
+            self.assertFalse(continues_file(path, before, self.root))
+            self.assertFalse(gate.accepts(path, upstream, self.root))
+            if path != SCHEDULER:
+                with self.assertRaisesRegex(AssertionError, path):
+                    gate.validate(self.root)
+            target.write_bytes(exact)
 
     def test_offline_outcome_sharing_needs_exact_predecessor_path_and_bytes(self):
         from offline_ledger_outcome_successor import LEDGER, PREDECESSOR, CANDIDATE, continues_file

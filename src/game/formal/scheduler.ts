@@ -20,10 +20,36 @@ function cloneReplayEvent(event:FormalEvent):FormalEvent {
 export class EventScheduler {
   private heap:FormalEvent[]=[];
   private ids=new Set<EventId>();
+  private undo: (()=>void)[]|undefined;
   private cloneEvent=(event:FormalEvent)=>structuredClone(event);
   constructor(events:readonly FormalEvent[]=[]) { this.replace(events); }
   /** Internal replay only: the outer native world clone has already rejected proxies and non-cloneable input. */
   static forReplay(events:readonly FormalEvent[]=[]){const scheduler=new EventScheduler();scheduler.cloneEvent=cloneReplayEvent;scheduler.replace(events);return scheduler;}
+  /** Only the replay heap may journal changes. Callbacks must run synchronously;
+   * rejected or throwing drafts restore the exact slots, IDs and root references. */
+  transactReplay<T>(run:()=>T,accept:(result:T)=>boolean):T {
+    if(this.cloneEvent!==cloneReplayEvent)throw new Error('Journal requires a replay scheduler');
+    if(this.undo)throw new Error('Nested replay scheduler transaction');
+    const undo:(()=>void)[]=[];this.undo=undo;
+    let commit=false;
+    try {
+      const result=run();
+      if(result&&typeof (result as {then?:unknown}).then==='function')throw new Error('Asynchronous replay scheduler transaction');
+      commit=accept(result);return result;
+    } finally {
+      this.undo=undefined;
+      if(!commit)for(let i=undo.length-1;i>=0;i--)undo[i]();
+    }
+  }
+  private recordResize(heap:FormalEvent[],ids:Set<EventId>,id:EventId,length:number,last?:FormalEvent) {
+    if(this.undo)this.undo.push(()=>{
+      heap.length=length;
+      if(last){heap[length-1]=last;ids.add(id);}else ids.delete(id);
+    });
+  }
+  private beforeSlot(heap:FormalEvent[],index:number){
+    if(this.undo&&index<heap.length){const old=heap[index];this.undo.push(()=>{heap[index]=old;});}
+  }
   /** Validate once, clone once and heapify in O(n). A failed replacement leaves the live queue untouched. */
   replace(events:readonly FormalEvent[]){
     const next:FormalEvent[]=[],ids=new Set<EventId>();
@@ -42,6 +68,7 @@ export class EventScheduler {
       }
       next[at]=item;
     }
+    if(this.undo){const oldHeap=this.heap,oldIds=this.ids;this.undo.push(()=>{this.heap=oldHeap;this.ids=oldIds;});}
     this.heap=next;this.ids=ids;
   }
   /** Remove cancelled future events without draining and reinserting the entire heap. */
@@ -49,18 +76,18 @@ export class EventScheduler {
     if(ids.size)this.replace(this.heap.filter(e=>!ids.has(e.id)));
   }
   get size(){return this.heap.length;}
-  peek(){return this.heap[0];}
+  peek(){const e=this.heap[0];return this.undo&&e?this.cloneEvent(e):e;}
   push(event:FormalEvent){
     if(!Number.isSafeInteger(event.at)||event.at<0||!Object.hasOwn(EVENT_PRIORITY,event.type))throw new Error('Invalid event');
     if(this.ids.has(event.id))throw new Error('Duplicate EventId');
-    const e=this.cloneEvent(event);this.ids.add(event.id);let i=this.heap.length;this.heap.push(e);
-    while(i>0){const p=(i-1)>>1;if(compareEvents(this.heap[p],e)<=0)break;this.heap[i]=this.heap[p];i=p;}this.heap[i]=e;
+    const e=this.cloneEvent(event);const heap=this.heap,ids=this.ids;if(this.undo)this.recordResize(heap,ids,event.id,heap.length);ids.add(event.id);let i=heap.length;heap.push(e);
+    while(i>0){const p=(i-1)>>1;if(compareEvents(this.heap[p],e)<=0)break;if(this.undo)this.beforeSlot(heap,i);heap[i]=heap[p];i=p;}if(this.undo)this.beforeSlot(heap,i);heap[i]=e;
   }
   pop():FormalEvent|undefined {
     const first=this.heap[0];if(!first)return undefined;
-    this.ids.delete(first.id);const last=this.heap.pop()!;
+    const heap=this.heap,ids=this.ids;if(this.undo)this.recordResize(heap,ids,first.id,heap.length,heap.at(-1));ids.delete(first.id);const last=heap.pop()!;
     if(this.heap.length){let i=0;while(i*2+1<this.heap.length){let c=i*2+1;if(c+1<this.heap.length&&compareEvents(this.heap[c+1],this.heap[c])<0)c++;
-      if(compareEvents(last,this.heap[c])<=0)break;this.heap[i]=this.heap[c];i=c;}this.heap[i]=last;}return first;
+      if(compareEvents(last,this.heap[c])<=0)break;if(this.undo)this.beforeSlot(heap,i);heap[i]=heap[c];i=c;}if(this.undo)this.beforeSlot(heap,i);heap[i]=last;}return this.undo?this.cloneEvent(first):first;
   }
   /** Canonical wire order, independent of heap layout or insertion order. Runtime pop never sorts/shifts. */
   snapshot():FormalEvent[]{return this.heap.map(e=>this.cloneEvent(e)).sort(compareEvents);}
