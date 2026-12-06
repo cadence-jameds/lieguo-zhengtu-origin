@@ -8,6 +8,8 @@ import {eventId,sequenceKey} from './ids';
 import {advanceFormalCooperative} from './reducer';
 import type {FormalCommand,FormalEvent} from './model';
 import {EventScheduler} from './scheduler';
+import * as overlay from './replayQueueOverlay';
+const transaction=overlay.runReplayQueueDraft;
 afterEach(()=>vi.restoreAllMocks());
 it('rolled-back narrow command can be followed by a successful command at the same clock instant',async()=>{
  const w=make(),c=w.cities.find(c=>c.ownerFactionId!==w.playerFactionId)!;rich(w,c);
@@ -18,7 +20,7 @@ it('rolled-back narrow command can be followed by a successful command at the sa
  const p=(slot:number):FormalCommand=>({type:'field.upgrade',cityId:c.id,slot});
  const govern=handleAutonomy;
  let useJournal=false;
- const journal=vi.spyOn(EventScheduler.prototype,'transactReplay');
+ const journal=vi.spyOn(overlay,'runReplayQueueDraft');
  vi.spyOn(autonomy,'handleAutonomy').mockImplementation((draft,event,s,submit)=>{
   if(event.type!=='fixture.marker'||event.marker!==e.marker)return govern(draft,event,s,submit);
   return submitAutonomous(draft,s,event,c.ownerFactionId,[p(0),p(1),p(2)],useJournal?submit:(d,o)=>submit(d,o));
@@ -49,19 +51,44 @@ it('rolled-back narrow command can be followed by a successful command at the sa
 it('a replay journal undoes partial drains, whole-heap replacement and duplicate-ID failures',()=>{
  const event=(n:number)=>({id:eventId('journal-'+n),at:n%3,type:'fixture.marker' as const,marker:'journal'});
  const s=EventScheduler.forReplay([event(3),event(2),event(1)]),before=s.snapshot();
- expect(()=>new EventScheduler().transactReplay(()=>true,Boolean)).toThrow('requires a replay scheduler');
- expect(()=>s.transactReplay(()=>{
-  s.peek()!.at=99;
-  s.pop()!.at=123;
-  s.discard(new Set([event(1).id]));
-  s.replace([event(5)]);
-  s.push(event(6));
-  s.push(event(6));
+ expect(()=>transaction(s,d=>{
+  d.peek()!.at=99;
+  d.pop()!.at=123;
+  d.discard(new Set([event(1).id]));
+  d.replace([event(5)]);
+  d.push(event(6));
+  d.push(event(6));
   return true;
  },Boolean)).toThrow('Duplicate EventId');
  expect(s.snapshot()).toEqual(before);
- expect(s.transactReplay(()=>{s.pop();return false;},Boolean)).toBe(false);
+ expect(transaction(s,d=>{d.pop();return false;},Boolean)).toBe(false);
  expect(s.snapshot()).toEqual(before);
- expect(s.transactReplay(()=>{s.discard(new Set([event(1).id]));return true;},Boolean)).toBe(true);
+ expect(transaction(s,d=>{d.discard(new Set([event(1).id]));return true;},Boolean)).toBe(true);
  expect(s.snapshot()).toEqual(before.filter(e=>e.id!==event(1).id));
+});
+
+it('overlay snapshots do not expose either staged events or live events',()=>{
+ const a:FormalEvent={id:eventId('overlay-a'),at:12,type:'fixture.marker',marker:'a'};
+ const b:FormalEvent={id:eventId('overlay-b'),at:4,type:'fixture.marker',marker:'b'};
+ const s=EventScheduler.forReplay([a]);
+ expect(transaction(s,d=>{
+  d.push(b);b.at=55;
+  const copied=d.snapshot();
+  expect(copied.map(e=>e.id)).toEqual([b.id,a.id]);
+  copied[0].at=66;copied[1].at=88;copied.pop();
+  expect(d.snapshot().map(e=>e.at)).toEqual([4,12]);
+  return true;
+ },Boolean)).toBe(true);
+ expect(s.snapshot().map(e=>e.at)).toEqual([4,12]);
+});
+
+it('overlay retains native cloning for nested draft metadata',()=>{
+ const a={id:eventId('overlay-a'),at:12,type:'fixture.marker' as const,marker:'a',extra:{flag:true}};
+ const s=EventScheduler.forReplay([a]);
+ transaction(s,d=>{
+  (d.snapshot()[0] as typeof a).extra.flag=false;
+  expect((d.snapshot()[0] as typeof a).extra.flag).toBe(true);
+  return false;
+ },Boolean);
+ expect((s.snapshot()[0] as typeof a).extra.flag).toBe(true);
 });

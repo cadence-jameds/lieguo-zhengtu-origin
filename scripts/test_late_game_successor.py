@@ -120,7 +120,7 @@ class LateGameSuccessorTests(unittest.TestCase):
         self.assertTrue(gate.validate(self.root))
 
     def test_offline_queue_journal_requires_exact_path_and_prior_bytes(self):
-        from offline_city_queue_journal_successor import BASE, PINS, SCHEDULER, continues_file
+        from offline_city_queue_journal_successor import BASE, OVERLAY, PINS, continues_file, matches_overlay
         historical = gate.exact_scope()[0]
         for path, (before, after) in PINS.items():
             target = self.root / path
@@ -140,10 +140,16 @@ class LateGameSuccessorTests(unittest.TestCase):
             target.write_bytes(exact + b'\n')
             self.assertFalse(continues_file(path, before, self.root))
             self.assertFalse(gate.accepts(path, upstream, self.root))
-            if path != SCHEDULER:
-                with self.assertRaisesRegex(AssertionError, path):
-                    gate.validate(self.root)
+            with self.assertRaisesRegex(AssertionError, path):
+                gate.validate(self.root)
             target.write_bytes(exact)
+        published = (gate.ROOT / OVERLAY).read_bytes()
+        target = self.root / OVERLAY
+        self.assertFalse(matches_overlay(self.root))
+        target.write_bytes(published)
+        self.assertTrue(matches_overlay(self.root))
+        target.write_bytes(published+b'\n')
+        self.assertFalse(matches_overlay(self.root))
 
     def test_offline_outcome_sharing_needs_exact_predecessor_path_and_bytes(self):
         from offline_ledger_outcome_successor import LEDGER, PREDECESSOR, CANDIDATE, continues_file

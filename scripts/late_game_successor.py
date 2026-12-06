@@ -210,9 +210,7 @@ def accepts_adapter(path, before, root=ROOT):
 
 
 def accepts(path, predecessor, root=ROOT):
-    from offline_city_queue_journal_successor import SCHEDULER, continues_file as continues_queue
-    if path == SCHEDULER and continues_queue(path, predecessor, root):
-        return True
+    from offline_city_queue_journal_successor import continues_file as continues_queue
     if path == BOUNDARY:
         base_bytes = previous(BASE, BOUNDARY)
         return predecessor == sha(base_bytes) and accepts_adapter(path, base_bytes, root)
@@ -259,9 +257,9 @@ if __name__ == '__main__':
         # tested single-file optimization from the exact pinned predecessor.
         if wild_respawn(WILD_LIFECYCLE, PREDECESSOR, ROOT):
             record = {'changes': {**record['changes'], WILD_LIFECYCLE: {'before': PREDECESSOR, 'after': CANDIDATE}}}
-        from offline_city_queue_journal_successor import PINS, SCHEDULER, SCHEDULER_BEFORE, continues_file as continues_queue
-        if continues_queue(SCHEDULER, SCHEDULER_BEFORE, ROOT):
-            record = {'changes': {**record['changes'], SCHEDULER: {'before': SCHEDULER_BEFORE, 'after': PINS[SCHEDULER][1]}}}
+        from offline_city_queue_journal_successor import OVERLAY, OVERLAY_SHA, matches_overlay
+        if matches_overlay(ROOT):
+            record = {'changes': {**record['changes'], OVERLAY: {'before': None, 'after': OVERLAY_SHA}}}
         print(json.dumps(record))
     else:
         print(f'PASS: exact late-game implementation at {IMPLEMENTATION} and cooperation child {CHILD_IMPLEMENTATION} and completed-research successor {RESEARCH_IMPLEMENTATION} with historical gates unchanged.')

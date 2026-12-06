@@ -30,6 +30,7 @@ import {resourceKeys} from './model';
 import {orderSchema,validateFormalWorld} from './schema';
 import {withDraftShipmentSyntax} from './shipmentSyntax';
 import {EventScheduler} from './scheduler';
+import {runReplayQueueDraft} from './replayQueueOverlay';
 import {applyEconomyCommand,handleEconomyEvent,settleCity,settleFaction,promoteCityQueues,RuleViolation} from './economy';
 import {spatial} from './spatial';
 import {startResearch,startAge,completeAge} from './research';
@@ -250,7 +251,7 @@ function replaySubmit(offline:boolean):Submit {
      !admission.shippingPlainGraph||current.economyVersion!==95||order.issuerId===current.playerFactionId||
      !(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')||
      !current.cities.some(c=>c.id===order.payload.cityId))return;
-  return s.transactReplay(()=>submitOrderDraft(current,order,admission,s),x=>x.ack?.status==='committed');
+  return runReplayQueueDraft(s,draft=>submitOrderDraft(current,order,admission,draft),x=>x.ack?.status==='committed');
  };
  return submit;
 }
