@@ -183,14 +183,20 @@ function cloneReplayShippingDraft(current:FormalWorld,order:FormalOrder,replay:R
  w.cities[source]=sourceDraft;w.cities[destination]=destinationDraft;
  copyHistory(current,w,true);inheritMilitaryPower(current,w);return w;
 }
-/** First slice: only AI wild raids in the isolated offline reducer. No
- * protection changes or edits to existing armies. Common reconciliation
+/** Only AI wild raids and AI city scout/raids with already-inactive protection.
+ * No protection changes or edits to existing armies. Common reconciliation
  * still runs on private project/politics/victory roots and the same scheduler. */
-function cloneReplayWildRaidDraft(current:FormalWorld,order:FormalOrder,replay:ReplayAdmission):FormalWorld|undefined{
+function cloneReplayLimitedDispatchDraft(current:FormalWorld,order:FormalOrder,replay:ReplayAdmission):FormalWorld|undefined{
  const p=order.payload;
- if(p.type!=='army.dispatch'||p.target.kind!=='wild'||p.mission!=='raid'||p.wonderPriority||
+ if(p.type!=='army.dispatch'||p.wonderPriority||
     order.issuerId===current.playerFactionId||!replay.offline||!replay.shippingPlainGraph||
     !replay.shareCityDraft||!replay.shareAutonomy||!replay.shareCommandFacts||current.economyVersion!==95)return;
+ if(p.target.kind==='city'&&(p.mission==='scout'||p.mission==='raid')){
+  const f=current.factions.find(x=>x.id===order.issuerId);
+  // endProtection never writes the developer shield for a non-player. Also
+  // use the same absent-as-zero default and leave non-finite or active cases wide.
+  if(!f||!Number.isFinite(f.protectionUntil??0)||(f.protectionUntil??0)>current.time)return;
+ }else if(p.target.kind!=='wild'||p.mission!=='raid')return;
  const index=current.cities.findIndex(c=>c.id===p.cityId&&c.ownerFactionId===order.issuerId);
  if(index<0)return;
  const {city,...privateRoots}=structuredClone({city:current.cities[index],sequences:current.sequences,politics:current.politics,
@@ -207,7 +213,7 @@ function cloneOrderDraft(current:FormalWorld,order:FormalOrder,replay?:ReplayAdm
  if(!replay)return cloneWorldDraft(current);
  if(replay.fullCommandClone)return cloneWorldDraft(current);
  const type=order.payload.type;
- if(type==='army.dispatch'){const draft=cloneReplayWildRaidDraft(current,order,replay);if(draft)return draft;}
+ if(type==='army.dispatch'){const draft=cloneReplayLimitedDispatchDraft(current,order,replay);if(draft)return draft;}
  if(type==='wonder.ship'||type==='logistics.dispatch'||type==='breakthrough.ship'){const draft=cloneReplayShippingDraft(current,order,replay);if(draft)return draft;}
  if(replay.shareCityDraft&&(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')){
   const index=current.cities.findIndex(city=>city.id===order.payload.cityId);

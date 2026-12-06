@@ -93,11 +93,17 @@ class LateGameSuccessorTests(unittest.TestCase):
         self.assertTrue(gate.validate(self.root))
 
     def test_offline_city_draft_requires_exact_bytes_and_path_specific_predecessor(self):
-        from offline_city_draft_successor import REDUCER, PREDECESSOR, WILD_RAID_CANDIDATE, continues_file
+        from offline_city_draft_successor import CITY_DISPATCH_CANDIDATE, REDUCER, PREDECESSOR, WILD_RAID_CANDIDATE, continues_file
         target = self.root / REDUCER
         candidate = target.read_bytes()
         historical = gate.exact_scope()[0][REDUCER]['before']
-        self.assertEqual(gate.sha(candidate), WILD_RAID_CANDIDATE)
+        self.assertEqual(gate.sha(candidate), CITY_DISPATCH_CANDIDATE)
+        prior = gate.previous('f49a8d59931648f821112afb7b34f0528da557fe', REDUCER)
+        self.assertEqual(gate.sha(prior), WILD_RAID_CANDIDATE)
+        target.write_bytes(prior)
+        self.assertTrue(continues_file(REDUCER, PREDECESSOR, self.root))
+        self.assertTrue(gate.accepts(REDUCER, historical, self.root))
+        target.write_bytes(candidate)
         self.assertTrue(continues_file(REDUCER, PREDECESSOR, self.root))
         self.assertFalse(continues_file(REDUCER, historical, self.root))
         self.assertFalse(continues_file('src/game/formal/routing.ts', PREDECESSOR, self.root))
