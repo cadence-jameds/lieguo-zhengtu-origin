@@ -30,6 +30,7 @@ import {resourceKeys} from './model';
 import {orderSchema,validateFormalWorld} from './schema';
 import {withDraftShipmentSyntax} from './shipmentSyntax';
 import {EventScheduler} from './scheduler';
+import {runReplayQueueDraft} from './replayQueueOverlay';
 import {applyEconomyCommand,handleEconomyEvent,settleCity,settleFaction,promoteCityQueues,RuleViolation} from './economy';
 import {spatial} from './spatial';
 import {startResearch,startAge,completeAge} from './research';
@@ -235,13 +236,24 @@ function replaySubmit(offline:boolean):Submit {
  // actual current graph once, immediately before its first command draft;
  // receipt indexing still starts at zero and follows the same replay order.
  let admission:ReplayAdmission|undefined;
- return(current,value)=>{
+ const submit:Submit=(current,value)=>{
   if(!admission){
    admission={offline,receipts:new Map(),indexedReceipts:0,...replayClonePolicy(current,offline)};
    if(offline&&!admission.fullCommandClone)beginReplayPendingMembership(current);
   }
   return submitOrderDraft(current,value,admission);
  };
+ // These audited city drafts do not inspect the materialized queue. The live
+ // replay heap can journal their changes instead of serializing both sides.
+ if(offline)submit.submitWithJournal=(current,order,s)=>{
+  const type=order.payload.type;
+  if(!admission||admission.fullCommandClone||!admission.shareCityDraft||!admission.shareAutonomy||!admission.shareCommandFacts||
+     !admission.shippingPlainGraph||current.economyVersion!==95||order.issuerId===current.playerFactionId||
+     !(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')||
+     !current.cities.some(c=>c.id===order.payload.cityId))return;
+  return runReplayQueueDraft(s,draft=>submitOrderDraft(current,order,admission,draft),x=>x.ack?.status==='committed');
+ };
+ return submit;
 }
 /** Keep the original public validation boundary observable exactly once. */
 function validateFormalDraft(w:FormalWorld){return withDraftShipmentSyntax(w,()=>validateFormalWorld(w));}
@@ -249,7 +261,7 @@ function validateFormalDraft(w:FormalWorld){return withDraftShipmentSyntax(w,()=
 export function submitFormalOrder(current:FormalWorld,value:unknown):FormalTransition {
  return submitOrderDraft(current,value);
 }
-function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmission):FormalTransition {
+function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmission,journal?:EventScheduler):FormalTransition {
  const parsed=orderSchema.safeParse(value);
  if(!parsed.success)throw new Error('命令格式無效。');
  const order=parsed.data;
@@ -265,6 +277,15 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
  if(order.issuedWorldTime>current.time)return reject('命令時間超前於世界。');
  if(worldPaused(current)&&!['player.rebirth','player.end'].includes(order.payload.type))return reject('滅國期間世界已暫停。');
  const w=migrateV95Economy(cloneOrderDraft(current,order,replay)),reports:FormalReport[]=[];
+ if(journal){
+  if(!offlineReplayCityIndex.has(w))throw Error('Expected isolated city draft');
+  // A future handler needing the serialized queue must use the ordinary path.
+  // Guard this draft so it cannot accidentally act on the stale event array.
+  Object.defineProperty(w,'events',{configurable:true,enumerable:false,
+   get(){throw Error('Journaled command read the serialized event queue');},
+   set(){throw Error('Journaled command wrote the serialized event queue');},
+  });
+ }
  // The outer offline reducer owns commandFacts after its initial clone. A command
  // may read that graph, but only an accepted command writes evidence into it.
  const deferEvidence=replay?.shareCommandFacts===true;
@@ -306,7 +327,7 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
   }
  }
  else {
-  try{const scheduler=replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events);
+  try{const scheduler=journal??(replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events));
    if(p.type!=='construction.cancel'&&p.type!=='military.cancel')promoteCityQueues(w,city,scheduler);
    if(p.type==='modern.transfer.start'||p.type==='modern.emergency.start'||p.type==='modern.project.ship')applyCatchupCommand(w,city,order,p,scheduler);
    else if(p.type==='craftsman.move'||p.type==='craftsman.castle')applyExtinctionCommand(w,city,order,p,scheduler);
@@ -327,7 +348,7 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
  }
  {if(p.type==='politics'||p.type==='military.modernize'||p.type==='military.disband'||p.type==='settlement.dispatch'||p.type==='settlement.cancel')invalidateMilitaryPower(w);// This scheduler is private to the accepted command draft. Reconcile victory before
   // its single canonical snapshot rather than rebuilding an already-validated heap.
-  const s=offlineDraftScheduler??new EventScheduler(w.events);reconcileVictory(w,s);w.events=s.snapshot();}
+  const s=offlineDraftScheduler??new EventScheduler(w.events);reconcileVictory(w,s);if(!journal)w.events=s.snapshot();}
  if(p.type==='politics'&&p.action==='war')endProtection(w,order.issuerId,'主動宣戰');
  reports.push(...protectionNotice(current,w,order.issuerId),...diplomacyChanges(w,diplomacySnapshot(current)));
  w.revision++;
@@ -338,6 +359,9 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
  if(deferEvidence)observeCommandEvidence(w,written);
  // Replay admissions still use every command rule; the whole private draft is validated at its boundary.
  if(!replay)validateFormalDraft(w);
+ // The inner draft is adopted only by submitAutonomous. The outer replay
+ // keeps the live queue until it materializes the next ordinary/wire snapshot.
+ if(journal)delete (w as Partial<FormalWorld>).events;
  const ack:CommandAck={commandId:order.commandId,status:'committed',revision:w.revision};
  return{world:w,reports,ack};
 }
