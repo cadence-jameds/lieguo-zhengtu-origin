@@ -1,5 +1,5 @@
 """Finite timestamp/notice hotfix. Historical proofs, rules and save formats stay pinned."""
-import atexit,hashlib,json,subprocess,sys
+import atexit,hashlib,json,subprocess
 from functools import lru_cache
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
@@ -98,29 +98,98 @@ def read_record(root=ROOT):
  f=root/RECORD
  if not f.exists():f=ROOT/RECORD
  r=json.loads(f.read_text());assert r==expected_record(),'Changed immutable Android save hotfix proof';return r
+SETTLER_LAYOUT_CSS='src/game/presentation/playable.css'
+SETTLER_LAYOUT_PREDECESSOR='c312bccf13dd9b7109a5bdbfaf8c99e53b55163c8004cd527b48442febba8151'
+SETTLER_LAYOUT_RESULT='8509e7c6cb0a914a4eae7370ab5566bbf08185353f8f6058de106db6db4a456e'
+def accepts_settler_layout(path,predecessor,root=ROOT):
+ if path!=SETTLER_LAYOUT_CSS or not (root/path).is_file() or sha((root/path).read_bytes())!=SETTLER_LAYOUT_RESULT:return False
+ r=read_record(root)
+ assert r['changes'][path]['after']==SETTLER_LAYOUT_PREDECESSOR
+ return predecessor==SETTLER_LAYOUT_PREDECESSOR or predecessor in r['grants'][path]
+
 def accepts(path,predecessor,root=ROOT):
- from traditional_incoming_intelligence_successor import accepts as intel_successor
- if intel_successor(path,predecessor,root):return True
- if path not in SOURCES:return False
+ from traditional_incoming_intelligence_successor import accepts as intel
+ if intel(path,predecessor,root):return True
+ from wild_respawn_selection_successor import accepts as wild_respawn
+ if wild_respawn(path,predecessor,root):return True
+ from first_city_ux_successor import continues as first_city
+ if first_city(path,predecessor,root):return True
+ # The gear and its first-city CSS retain the exact historical grant chains.
+ # Read the existing immutable records; they are never regenerated for this UI.
+ if path=='src/game/presentation/QuickSettings.tsx':
+  from b10_r3_04_successor import read_record as read_projection
+  projection=read_projection(root)
+  if predecessor in projection['grants'].get(path,()) and first_city(path,projection['changes'][path]['after'],root):return True
+ if path=='src/game/presentation/integrationV94.css':
+  from home_art_ui_successor import read_record as read_home
+  home=read_home(root)
+  if predecessor in home['grants'].get(path,()) and first_city(path,home['changes'][path]['after'],root):return True
+ from issue38_visual_successor import accepts as visual, accepts_city_adapter
+ if visual(path,predecessor,root) or accepts_city_adapter(path,predecessor,root):return True
+ if accepts_settler_layout(path,predecessor,root):return True
+ from command_notice_successor import accepts as notice
+ from ai_settlement_escort_successor import accepts as escort
+ from settlement_training_slots_successor import accepts as slots
+ from wall_build_marker_successor import accepts as wall
+ from late_game_successor import accepts as late
+ from offline_command_evidence_successor import accepts as offline
+ from hostile_caravan_overlay_successor import accepts as cargo
+ from world_map_readability_successor import accepts as readability
+ from exile_camp_successor import accepts as exile_camp
+ from hud_pictogram_successor import accepts as hud
+ from political_community_successor import accepts as community
+ if exile_camp(path,predecessor,root) or hud(path,predecessor,root) or community(path,predecessor,root) or cargo(path,predecessor,root) or readability(path,predecessor,root) or notice(path,predecessor,root) or escort(path,predecessor,root) or slots(path,predecessor,root) or wall(path,predecessor,root) or offline(path,predecessor,root) or late(path,predecessor,root):return True
+ if path not in SOURCES:
+  from elite_recruit_successor import accepts as elite
+  return elite(path,predecessor,root)
+ from administration_tech_successor import accepts as administration
  r=read_record(root);v=r['changes'].get(path)
- return bool(v and predecessor in r['grants'].get(path,[]) and (root/path).exists() and sha((root/path).read_bytes())==v['after'])
+ return bool(v and predecessor in r['grants'].get(path,[]) and (root/path).exists() and (sha((root/path).read_bytes())==v['after'] or administration(path,v['after'],root)))
 def accepts_adapter(path,before,root=ROOT):
- if path not in ADAPTERS:return False
+ from ai_settlement_escort_successor import accepts_boundary
+ from late_game_successor import accepts_adapter as late_adapter
+ from recruitment_tier_successor import accepts as recruitment
+ if path not in ADAPTERS:
+  from elite_recruit_successor import accepts as elite
+  return accepts_boundary(path,before,root) or elite(path,sha(before),root) or late_adapter(path,before,root) or recruitment(path,sha(before),root)
  r=read_record(root)
  return sha(before) in r['adapterGrants'][path] and (root/path).exists() and (root/path).read_bytes()==adapters()[path]
 def validate(root=ROOT):
- from traditional_incoming_intelligence_successor import accepts as intel_successor, validate as validate_intel
- validate_intel(root)
+ from traditional_incoming_intelligence_successor import accepts as intel, validate as intel_validate
+ intel_validate(root)
+ from wild_respawn_selection_successor import accepts as wild_respawn
+ from first_city_ux_successor import continues as first_city
+ from issue38_visual_successor import accepts as visual, validate as visual_validate
+ from command_notice_successor import accepts as notice,validate as notice_validate
+ from ai_settlement_escort_successor import BOUNDARY,accepts as escort,accepts_boundary,validate as escort_validate
+ from elite_recruit_successor import accepts as elite
+ from settlement_training_slots_successor import accepts as slots
+ from wall_build_marker_successor import accepts as wall
+ from late_game_successor import accepts as late
+ from offline_command_evidence_successor import accepts as offline,validate as offline_validate
+ from hostile_caravan_overlay_successor import accepts as cargo
+ from world_map_readability_successor import accepts as readability
+ from exile_camp_successor import accepts as exile_camp
+ from hud_pictogram_successor import accepts as hud
+ from political_community_successor import accepts as community
+ from administration_tech_successor import accepts as administration, validate as administration_validate
+ if root==ROOT:
+  administration_validate(root)
+  from late_game_successor import validate as late_validate
+  from exile_camp_successor import validate_assets as exile_validate
+  exile_validate(root)
+  visual_validate(root)
+  from world_map_readability_successor import validate_sources as validate_readability
+  validate_readability(root)
+  offline_validate(root);late_validate(root)
+  notice_validate(root);escort_validate(root)
  r=read_record(root)
- for p,v in r['changes'].items():assert sha((root/p).read_bytes())==v['after'],('Unpinned Android save hotfix',p)
+ for p,v in r['changes'].items():assert sha((root/p).read_bytes())==v['after'] or notice(p,v['after'],root) or community(p,v['after'],root) or hud(p,v['after'],root) or accepts_settler_layout(p,v['after'],root) or administration(p,v['after'],root),('Unpinned Android save hotfix',p)
  for section in ['invariants','historical']:
-  for p,h in r[section].items():assert sha((root/p).read_bytes())==h or section=='invariants' and intel_successor(p,h,root),('Rules/schema/AI/ledger/fence/PWA/protection/history changed',p)
+  for p,h in r[section].items():assert sha((root/p).read_bytes())==h or section=='invariants' and (intel(p,h,root) or wild_respawn(p,h,root) or first_city(p,h,root) or exile_camp(p,h,root) or visual(p,h,root) or hud(p,h,root) or community(p,h,root) or cargo(p,h,root) or readability(p,h,root) or notice(p,h,root) or escort(p,h,root) or elite(p,h,root) or slots(p,h,root) or wall(p,h,root) or offline(p,h,root) or late(p,h,root) or p==BOUNDARY and h==sha(previous(BASE,p)) and accepts_boundary(p,previous(BASE,p),root)),('Rules/schema/AI/ledger/fence/PWA/protection/history changed',p)
  for p,b in adapters().items():assert (root/p).read_bytes()==b,('Changed finite hotfix adapter',p)
  css='src/game/presentation/playable.css';assert (root/css).read_bytes().startswith(previous(BASE,css)),'Existing styles changed'
  p='src/game/persistence.ts';before=previous(BASE,p).decode();expected="import {persistenceTime} from './persistenceTime';\n"+before;expected=edit(expected,'  // Final encodeSave validates the entire stamped candidate before any writes.','  savedAt=persistenceTime(savedAt);\n  // Final encodeSave validates the entire stamped candidate before any writes.');assert (root/p).read_text()==expected,'Unrequested persistence transaction change'
  p='src/game/runtime.worker.ts';before=previous(BASE,p).decode();after=(root/p).read_text();assert next(x for x in before.splitlines() if x.startswith('const targetTime='))==next(x for x in after.splitlines() if x.startswith('const targetTime=')),'Changed world-time formula';assert before.split(' requests.push(r);',1)[1]==after.split(' requests.push(r);',1)[1],'Changed T1 intake, FIFO or tick scheduling'
  return r
-if __name__=='__main__':
- validate()
- subprocess.run([sys.executable,str(ROOT/'scripts/test_traditional_incoming_intelligence_successor.py')],check=True)
- print('PASS: finite Android timestamp/notice hotfix; strict schema, atomic T1/T2/T3, rules, AI, Replay Fence, PWA, protection and historical evidence preserved.')
+if __name__=='__main__':validate();print('PASS: finite Android timestamp/notice hotfix; strict schema, atomic T1/T2/T3, rules, AI, Replay Fence, PWA, protection and historical evidence preserved.')

@@ -3,7 +3,7 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {act,useState} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {createFormalFixture} from '../formal/fixture';
-import {QuickSettings,clampGear,dockGear,readQuickPreference,QUICK_SETTINGS_KEY,type QuickPreference} from './QuickSettings';
+import {QuickSettings,avoidGear,clampGear,dockGear,readQuickPreference,QUICK_SETTINGS_KEY,type QuickPreference} from './QuickSettings';
 import {CampaignSettings} from './CampaignSettings';
 let root:Root|undefined,box:HTMLDivElement;
 beforeEach(()=>vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true));
@@ -53,4 +53,14 @@ it('floating controls escape page stacking and stay within the active native mod
  await act(async()=>{dialog.setAttribute('open','');document.body.append(dialog);});
  expect(dialog.querySelector('.quick-settings-gear')).not.toBeNull();
  await act(async()=>dialog.remove());expect(document.querySelector('.quick-settings-gear')!.parentElement).toBe(document.body);
+});
+it('moves an obstructing gear temporarily and keeps docked handles on their saved edge',()=>{
+ const p={visible:true,x:330,y:422},box={left:322,top:404,right:390,bottom:469};
+ expect(avoidGear(p,390,844,[])).toEqual({left:330,top:422});
+ expect(avoidGear(p,390,844,[box])).not.toEqual({left:330,top:422});
+ expect(p).toEqual({visible:true,x:330,y:422});
+ const dock={visible:true,x:346,y:422,edge:'right' as const};
+ expect(avoidGear(dock,390,844,[box])?.left).toBe(368);
+ expect(avoidGear(dock,390,844,[{left:0,top:0,right:390,bottom:844}])).toBeNull();
+ expect(avoidGear(dock,390,844,[])).toEqual({left:368,top:422});
 });

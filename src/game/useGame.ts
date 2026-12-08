@@ -1,3 +1,5 @@
+import {batchGovernancePlan,runGovernanceBatch,type GovernanceTemplate} from './administration';
+import type {CityId} from './formal/ids';
 import {playerMessage} from './playerMessage';
 import {healthySave,type SaveStatus} from './saveStatus';
 import {retainCommandViews} from './commandViewRetention';
@@ -23,7 +25,7 @@ import {playerOrderBase} from './orderAdmission';
 import {displayClock} from './presentation/liveClock';
 import type {CityIntel} from './formal/combatModel';
 import {governanceBase,type GovernanceBase} from './governanceAdmission';
-export type CommandView={commandId:string;order:FormalOrder;state:InboxCommand['state']|'created'|'receive-failed'|'blocked'|'retired';text?:string;sequence?:number};
+export type CommandView={commandId:string;order:FormalOrder;state:InboxCommand['state']|'created'|'receive-failed'|'blocked'|'retired';text?:string;sequence?:number;announceTerminalFailure?:true;outsideActiveCampaign?:true};
 export function useGame(){
  const storeRef=useRef<PresentationStore|null>(null);if(!storeRef.current)storeRef.current=new PresentationStore();const presentationStore=storeRef.current;
  const recoveryRef=useRef<ProjectionRecovery|null>(null);
@@ -39,6 +41,10 @@ export function useGame(){
  const suspendRuntime=useRef<()=>Promise<void>>(async()=>{});
  const [commandRows,setCommandRows]=useState<CommandView[]>([]);
  const commandRequests=useRef(new Map<string,Extract<RuntimeRequest,{type:'command'}>&{retired?:true}>()),branch=useRef<number|undefined>(undefined);
+ const governorBatch=useRef(false);
+ const [governorBatchBusy,setGovernorBatchBusy]=useState(false);
+ const batchWait=useRef(new Map<string,(ack?:CommandAck)=>void>());
+ const finishBatchOrder=(campaign:string,id:string,ack?:CommandAck)=>batchWait.current.get(campaign+'/'+id)?.(ack);
  const latestCommandCampaign=useRef<string|undefined>(undefined);
  const blocking=useRef(new Set<string>());const [inputBusy,setInputBusy]=useState(false);
  const waitTimers=useRef(new Map<string,ReturnType<typeof setTimeout>>()),waitExpired=useRef(new Set<string>());
@@ -100,14 +106,14 @@ export function useGame(){
   const requestId=crypto.randomUUID();
   if(r.type==='command'){
    latestCommandCampaign.current=r.order.campaignId;commands.current.track(r.order.commandId);commandRequests.current.set(waitKey(r.order.campaignId,r.order.commandId),r);preserveDrafts();
-   updateCommand(r.order.commandId,{order:r.order,state:'created',text:'已建立，尚未持久保存。'});
+   updateCommand(r.order.commandId,{order:r.order,state:'created',announceTerminalFailure:true,text:'已建立，尚未持久保存。'});
    setError('');setNotice('指令受理中：已建立，尚未持久保存。');setFeedback({kind:'sending',text:'指令已建立，尚未持久保存。'});
   }
   if(['start','restore','import','reset','load'].includes(r.type)){blocking.current.add(requestId);setInputBusy(true);}
   requests.current.add(requestId);setBusy(true);worker.current.postMessage({...r,requestId});
  },[]);
  useEffect(()=>{
-  try{const drafts:unknown=JSON.parse(sessionStorage.getItem('formal-command-drafts-v1')??'[]');if(Array.isArray(drafts))for(const raw of drafts){const parsed=orderSchema.safeParse(raw?.order);if(!parsed.success)continue;const r={...raw,type:'command',order:parsed.data} as Extract<RuntimeRequest,{type:'command'}>&{retired?:true};commandRequests.current.set(waitKey(r.order.campaignId,r.order.commandId),r);updateCommand(r.order.commandId,{order:r.order,state:r.retired?'retired':'receive-failed',text:r.retired?'此舊身份已關閉，原始操作保留；請核對目前世界後重新確認。':'上次操作尚未確認持久接收。請先查詢結果，再決定是否重送原命令。'});}}catch{/* Invalid/unavailable session storage does not authorize execution. */}
+  try{const drafts:unknown=JSON.parse(sessionStorage.getItem('formal-command-drafts-v1')??'[]');if(Array.isArray(drafts))for(const raw of drafts){const parsed=orderSchema.safeParse(raw?.order);if(!parsed.success)continue;const r={...raw,type:'command',order:parsed.data} as Extract<RuntimeRequest,{type:'command'}>&{retired?:true};commandRequests.current.set(waitKey(r.order.campaignId,r.order.commandId),r);updateCommand(r.order.commandId,{order:r.order,state:r.retired?'retired':'receive-failed',...(!r.retired?{announceTerminalFailure:true}:{}),text:r.retired?'此舊身份已關閉，原始操作保留；請核對目前世界後重新確認。':'上次操作尚未確認持久接收。請先查詢結果，再決定是否重送原命令。'});}}catch{/* Invalid/unavailable session storage does not authorize execution. */}
   let disposed=false,release:(()=>void)|undefined;let lockDone:Promise<void>=Promise.resolve();const abort=new AbortController();
   const stopForStorage=async()=>{stopCurrentLoad.current?.();disposed=true;abort.abort();release?.();worker.current?.terminate();worker.current=null;stopCurrentLoad.current=null;rejectIntel();rejectSaves(new Error('引擎已停止；已持久接收的命令仍保留。'));requests.current.clear();commands.current.clear();blocking.current.clear();setBusy(false);setInputBusy(false);displayClock.stop();changeStatus('error');setError('世界引擎已停止，可管理本機存檔或重新讀取。');await lockDone;};
   suspendRuntime.current=stopForStorage;
@@ -174,21 +180,25 @@ export function useGame(){
     if(r.type==='synced'){finishSave(r.requestId);setSynced(n=>n+1);if(!commands.current.busy&&['healthy','recovered'].includes(saveStatusRef.current.state))setNotice('進度已保存。');}
     if(r.type==='commandReceived'&&(!r.campaignId||r.campaignId===latestCommandCampaign.current)&&commands.current.matches(r.commandId)){setNotice('指令已受理，尚未持久保存。');setFeedback({kind:'sending',text:'指令已受理，尚未持久保存。'});}
     if(r.type==='commandDurable'||r.type==='commandStatus'){
-     if(r.row){const row=r.row as InboxCommand;if(row.ack)recovery.observeAuthorityRevision(row.campaignId,row.ack.revision);forgetDraft(row.commandId,row.order.campaignId);updateCommand(row.commandId,{order:row.order,state:row.state,sequence:row.sequence,text:row.ack?.reason??(row.state==='pending'?'已持久接收，等待正式提交。':row.lastError)});
+     if(r.row){const row=r.row as InboxCommand;if(row.ack){recovery.observeAuthorityRevision(row.campaignId,row.ack.revision);finishBatchOrder(row.campaignId,row.commandId,row.ack);}forgetDraft(row.commandId,row.order.campaignId);updateCommand(row.commandId,{order:row.order,state:row.state,sequence:row.sequence,...(isWaiting(row.state)?{announceTerminalFailure:true as const}:{}),text:row.ack?.reason??(row.state==='pending'?'已持久接收，等待正式提交。':row.lastError)});
       if(row.ack&&row.order.campaignId===latestCommandCampaign.current&&commands.current.acknowledge(row.ack)){const feedback=feedbackForAck(row.ack);setNotice(feedback.text);setFeedback(feedback);}
       else if(row.order.campaignId===latestCommandCampaign.current&&commands.current.matches(row.commandId)&&!row.ack&&!waitExpired.current.has(waitKey(row.order.campaignId,row.commandId))){setNotice('指令已持久接收，等待正式提交。');setFeedback({kind:'pending',text:'指令已持久接收，等待正式提交。'});}}
     }
-    if(r.type==='commandList'){for(const row of r.rows as InboxCommand[]){forgetDraft(row.commandId,row.order.campaignId);updateCommand(row.commandId,{order:row.order,state:row.state,sequence:row.sequence,text:row.ack?.reason??row.lastError});}}
+    // Historical terminal rows are queryable, not fresh notifications. Pending work
+    // is actually resumed by the Worker and may still surface its new failure.
+    if(r.type==='commandList'){for(const row of r.rows as InboxCommand[]){forgetDraft(row.commandId,row.order.campaignId);updateCommand(row.commandId,{order:row.order,state:row.state,sequence:row.sequence,...(isWaiting(row.state)?{announceTerminalFailure:true as const}:{}),text:row.ack?.reason??row.lastError});}}
     if(r.type==='commandUnavailable'){
+     finishBatchOrder(r.campaignId,r.commandId);
      const retired=r.availability!=='unreceived',request=commandRequests.current.get(waitKey(r.campaignId,r.commandId));if(retired&&request){request.retired=true;preserveDrafts();}
      updateCommand(r.commandId,{state:retired?'retired':'receive-failed',text:retired?'此舊身份已無可查詢的近期結果，且不能重新執行。請核對目前世界與原始操作後，再明確建立新命令。':'未找到此原命令的持久接收紀錄。原始操作保留，可重送同一命令。'},r.campaignId);
      if(r.campaignId===latestCommandCampaign.current&&commands.current.matches(r.commandId)){commands.current.finish(r.commandId);setFeedback({kind:'uncertain',text:retired?'舊身份已關閉，請查看目前世界後重新確認。':'原命令尚未持久接收，可重送同一命令。'});}return;
     }
     if(r.type==='commandReceiveFailed'||r.type==='commandBlocked'){
+     finishBatchOrder(r.campaignId??current.current?.campaignId??'',r.commandId);
      if(r.retired){const request=commandRequests.current.get(waitKey(r.campaignId,r.commandId));if(request){request.retired=true;preserveDrafts();}}
      const latest=(!r.campaignId||r.campaignId===latestCommandCampaign.current)&&commands.current.matches(r.commandId);if(latest)commands.current.finish(r.commandId);updateCommand(r.commandId,{...(r.row?{order:r.row.order}:{}),state:r.row?.state??(r.retired?'retired':r.type==='commandBlocked'?'blocked':'receive-failed'),text:r.text},r.campaignId);if(latest){setFeedback({kind:'error',text:r.text});setNotice(r.text);}
     }
-    if(r.type==='commandAck'){const a=r.ack as CommandAck,campaign=r.campaignId??current.current?.campaignId;if(campaign)recovery.observeAuthorityRevision(campaign,a.revision);forgetDraft(a.commandId,campaign);updateCommand(a.commandId,{state:resultState(a),text:feedbackForAck(a).text},campaign);if((!campaign||campaign===latestCommandCampaign.current)&&commands.current.acknowledge(a)){clearTimeout(commandTimer.current);const feedback=feedbackForAck(a);setNotice(feedback.text);setFeedback(feedback);}}
+    if(r.type==='commandAck'){const a=r.ack as CommandAck,campaign=r.campaignId??current.current?.campaignId;if(campaign){recovery.observeAuthorityRevision(campaign,a.revision);finishBatchOrder(campaign,a.commandId,a);}forgetDraft(a.commandId,campaign);updateCommand(a.commandId,{state:resultState(a),text:feedbackForAck(a).text},campaign);if((!campaign||campaign===latestCommandCampaign.current)&&commands.current.acknowledge(a)){clearTimeout(commandTimer.current);const feedback=feedbackForAck(a);setNotice(feedback.text);setFeedback(feedback);}}
     if(r.type==='export'){
      const url=URL.createObjectURL(new Blob([r.text],{type:'application/json'})),a=document.createElement('a');
      a.href=url;a.download='列國征途-formal-'+r.mode+'.realm-save';a.click();URL.revokeObjectURL(url);
@@ -197,7 +207,7 @@ export function useGame(){
    w.onerror=e=>stop(e.message||'Worker 啟動失敗；原始資料保留，請重試或管理本機存檔。');w.postMessage({type:'load',stateMode:'projection-v2',...(restartMode.current==='recovery'?{startupRecovery:true}:{})});
    await new Promise<void>(r=>{release=r;});clearWatchdog();recovery.dispose();w.terminate();if(!worker.current||worker.current===w){writerHeld.current=false;if(worker.current===w)worker.current=null;}
   },()=>{changeStatus('locked');setError('另一分頁持有正式存檔，請先關閉它。');}).catch(e=>{writerHeld.current=false;if(!disposed){worker.current?.terminate();worker.current=null;setBusy(false);blocking.current.clear();setInputBusy(false);setError(String(e));changeStatus('error');}});
-  return()=>{clearTimeout(commandTimer.current);disposed=true;writerHeld.current=false;stopCurrentLoad.current=null;abort.abort();release?.();rejectIntel();rejectSaves(new Error('保存已中斷。'));requests.current.clear();commands.current.clear();displayClock.stop();};
+  return()=>{for(const finish of batchWait.current.values())finish();clearTimeout(commandTimer.current);disposed=true;writerHeld.current=false;stopCurrentLoad.current=null;abort.abort();release?.();rejectIntel();rejectSaves(new Error('保存已中斷。'));requests.current.clear();commands.current.clear();displayClock.stop();};
  },[engineGeneration]);
  useEffect(()=>{const change=()=>{if(document.hidden)displayClock.stop();worker.current?.postMessage({type:document.hidden?'away':'resume',...(document.hidden?{visibilityAt:performance.timeOrigin+performance.now()}:{})});};const hide=()=>{displayClock.stop();worker.current?.postMessage({type:'away',visibilityAt:performance.timeOrigin+performance.now()});};document.addEventListener('visibilitychange',change);window.addEventListener('pagehide',hide);return()=>{document.removeEventListener('visibilitychange',change);window.removeEventListener('pagehide',hide);};},[]);
  useEffect(()=>{
@@ -219,8 +229,33 @@ export function useGame(){
  // Capture the rendered world: a Worker message may update current.current
  // before React commits the new target level shown by a construction button.
  const createIssue=useCallback((payload:FormalCommand,base?:GovernanceBase)=>{const g=renderedWorld.current;if(!g||!worker.current||!intakeIdentity.current||statusRef.current!=='ready'||blocking.current.size){setFeedback({kind:'error',text:'戰役尚未就緒或正在切換，操作未受理；請稍後確認。'});return;}const order:FormalOrder={commandId:playerCommandId(intakeIdentity.current!.epoch,++intakeIdentity.current!.sequence),campaignId:g.campaignId,issuerId:g.playerFactionId,issuedWorldTime:g.time,expectedRevision:payload.type==='governance.set'&&base?base.revision:g.revision,payload};send({type:'command',order,branch:g.projection.branch,projection:g.projection,...captureIntent(g,order),...(payload.type==='governance.set'?{governanceBase:base??governanceBase(g,payload.cityId)}:{playerBase:playerOrderBase(g,payload)})});return order;},[send]);
+ const applyGovernanceTemplate=async(ids:CityId[],template:GovernanceTemplate)=>{
+  const shown=renderedWorld.current;if(!shown||governorBatch.current)throw Error('已有治理批次進行中或戰役尚未就緒。');
+  const plan=batchGovernancePlan(shown,ids,template);
+  governorBatch.current=true;setGovernorBatchBusy(true);
+  try{return await runGovernanceBatch(plan,{
+   world:()=>presentationStore.getHealth().state==='ready'?renderedWorld.current:null,
+   send:(p,base)=>{
+    const order=createIssue(p,base);
+    if(!order)return Promise.resolve(undefined);
+    return new Promise<CommandAck|undefined>(resolve=>{
+     const key=waitKey(order.campaignId,order.commandId);
+     const finish=(ack?:CommandAck)=>{clearTimeout(timer);batchWait.current.delete(key);resolve(ack);};
+     const timer=setTimeout(finish,30000);batchWait.current.set(key,finish);
+    });
+   },
+   waitProjection:revision=>new Promise<boolean>(resolve=>{
+    const finish=(ok:boolean)=>{clearTimeout(timer);clearInterval(poll);resolve(ok);};
+    const check=()=>{const w=presentationStore.getWorld();
+     if(!w||w.campaignId!==shown.campaignId||w.projection.sessionId!==shown.projection.sessionId||w.projection.branch!==shown.projection.branch){finish(false);return;}
+     if(presentationStore.getHealth().state==='ready'&&w.revision>=revision&&renderedWorld.current?.revision===w.revision)finish(true);
+    };
+    const timer=setTimeout(()=>finish(false),10000),poll=setInterval(check,20);check();
+   })
+  });}finally{governorBatch.current=false;setGovernorBatchBusy(false);}
+ };
  const issue=useCallback((payload:FormalCommand,base?:GovernanceBase)=>{createIssue(payload,base);},[createIssue]);
  const restartEngine=(mode:'load'|'recovery')=>{stopCurrentLoad.current?.();restartMode.current=mode;setIncompatibleStart(undefined);setError('');setNotice('');setFeedback({kind:'idle',text:''});intakeIdentity.current=undefined;branch.current=undefined;current.current=null;presentationStore.reset();setReports([]);setBackups([]);setOffline(null);setLoadPhase('啟動世界引擎');setLoadProgress(null);setLoadEvents(0);changeStatus('loading');setEngineGeneration(n=>n+1);};
  const importFile=async(file:File)=>{if(file.size>100*1024*1024){setError('存檔超過 100 MiB。');return;}send({type:'import',text:await file.text(),transitionId:crypto.randomUUID()});};
- return{confirmCommand:(row:CommandView)=>{if(row.order.campaignId!==renderedWorld.current?.campaignId){setFeedback({kind:'error',text:'原始操作屬於另一戰役，請返回原戰役核對，或在目前戰役重新選擇目標。'});return;}const created=createIssue(row.order.payload);if(created)forgetDraft(row.commandId,row.order.campaignId);},saveStatus,noticeEvent,presentationStore,recoverProjection:()=>recoveryRef.current?.retry(),previewBranch:world?`${world.projection.campaignId}:${world.projection.branch}:${world.projection.writerEpoch}`:undefined,commandRows,inputBusy:inputBusy||status!=='ready',queryCommand:(row:CommandView)=>send({type:'commandQuery',campaignId:row.order.campaignId,commandId:row.order.commandId}),retryReceive:(row:CommandView)=>{const request=commandRequests.current.get(waitKey(row.order.campaignId,row.commandId));if(request&&!request.retired)send(request);else setFeedback({kind:'error',text:'請依原始操作內容重新確認。'});},legacyAvailable,campaignStatus,incompatibleStart,prepareUpdate,exportRawBackup,feedback,reportEpoch,reportStatus,reportData,readCityIntel,offline,clearOffline:()=>setOffline(null),world,status,error,notice,busy,backups,reports,reportCount,transition,synced,sync,send,issue,importFile,loadPhase,loadProgress,loadEvents,cancelLoad:()=>stopCurrentLoad.current?.(),suspendForStorage:()=>suspendRuntime.current(),restartForNew:()=>restartEngine('recovery'),retryLoad:()=>restartEngine('load')};
+ return{applyGovernanceTemplate,governorBatchBusy,confirmCommand:(row:CommandView)=>{if(row.order.campaignId!==renderedWorld.current?.campaignId){setFeedback({kind:'error',text:'原始操作屬於另一戰役，請返回原戰役核對，或在目前戰役重新選擇目標。'});return;}const created=createIssue(row.order.payload);if(created)forgetDraft(row.commandId,row.order.campaignId);},saveStatus,noticeEvent,presentationStore,recoverProjection:()=>recoveryRef.current?.retry(),previewBranch:world?`${world.projection.campaignId}:${world.projection.branch}:${world.projection.writerEpoch}`:undefined,commandRows:commandRows.map(r=>world&&r.order.campaignId===world.campaignId&&r.order.issuerId===world.playerFactionId?r:{...r,outsideActiveCampaign:true as const}),inputBusy:inputBusy||status!=='ready',queryCommand:(row:CommandView)=>send({type:'commandQuery',campaignId:row.order.campaignId,commandId:row.order.commandId}),retryReceive:(row:CommandView)=>{const request=commandRequests.current.get(waitKey(row.order.campaignId,row.commandId));if(request&&!request.retired)send(request);else setFeedback({kind:'error',text:'請依原始操作內容重新確認。'});},legacyAvailable,campaignStatus,incompatibleStart,prepareUpdate,exportRawBackup,feedback,reportEpoch,reportStatus,reportData,readCityIntel,offline,clearOffline:()=>setOffline(null),world,status,error,notice,busy,backups,reports,reportCount,transition,synced,sync,send,issue,importFile,loadPhase,loadProgress,loadEvents,cancelLoad:()=>stopCurrentLoad.current?.(),suspendForStorage:()=>suspendRuntime.current(),restartForNew:()=>restartEngine('recovery'),retryLoad:()=>restartEngine('load')};
 }

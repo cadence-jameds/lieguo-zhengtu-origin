@@ -33,10 +33,27 @@ export function populateWild(w:FormalWorld,s:WildSite){
 export function clearWild(w:FormalWorld,site:WildSite,s:EventScheduler){site.phase='cooldown';site.defenders={};site.loot=zeroResources();site.respawnAt=w.time+WILD_COOLDOWN[site.level-1]*60000;site.respawnEventId=enqueue(w,s,{type:'wild.respawn',siteId:site.id,generation:site.generation,at:site.respawnAt});invalidateSpatial(w);}
 export function respawnWild(w:FormalWorld,site:WildSite){
  const generation=site.generation+1,index=spatial(w),home=Math.floor(site.spawnSlot/3),regions=Array.from({length:144},(_,i)=>i);
- const quota=(r:number)=>w.worldLayer!.wildSites.filter(s=>s.phase==='active'&&s.region===r).length;
- regions.sort((a,b)=>(quota(a)>=3?1:0)-(quota(b)>=3?1:0)||Math.hypot(a%12-home%12,Math.floor(a/12)-Math.floor(home/12))-Math.hypot(b%12-home%12,Math.floor(b/12)-Math.floor(home/12))||a-b);
+ // Snapshot the same active-region quotas once. The respawn does not
+ // change the world until after a point has been selected.
+ const quotas=new Uint32Array(144);
+ for(const other of w.worldLayer!.wildSites)if(other.phase==='active'&&Number.isInteger(other.region)&&other.region>=0&&other.region<quotas.length)quotas[other.region]++;
+ const distance=(r:number)=>Math.hypot(r%12-home%12,Math.floor(r/12)-Math.floor(home/12));
+ regions.sort((a,b)=>Number(quotas[a]>=3)-Number(quotas[b]>=3)||distance(a)-distance(b)||a-b);
  let point:{x:number;y:number}|undefined;
- for(const r of regions){const positions=Array.from({length:1024},(_,n)=>({x:r%12*32+n%32,y:Math.floor(r/12)*32+Math.floor(n/32)}));positions.sort((a,b)=>seedHash(w.seed,a.x,a.y,site.spawnSlot+generation*433)-seedHash(w.seed,b.x,b.y,site.spawnSlot+generation*433)||a.y-b.y||a.x-b.x);point=positions.find(p=>{const cell=index.at(p.x,p.y);return buildable(terrainAt(w,p.x,p.y))&&!cell.city&&!cell.site&&!cell.reservation;});if(point)break;}
+ const salt=site.spawnSlot+generation*433;
+ for(const r of regions){
+  let best=Infinity;
+  // Ascending y then x is the old sort's exact secondary tie-break.
+  // Keep only the lowest-scoring legal coordinate in the first viable region.
+  for(let n=0;n<1024;n++){
+   const x=r%12*32+n%32,y=Math.floor(r/12)*32+Math.floor(n/32);
+   const score=seedHash(w.seed,x,y,salt);
+   if(score>=best)continue;
+   const cell=index.at(x,y);
+   if(buildable(terrainAt(w,x,y))&&!cell.city&&!cell.site&&!cell.reservation){best=score;point={x,y};}
+  }
+  if(point)break;
+ }
  if(!point)throw new Error('No legal wild respawn coordinate');
  site.generation=generation;site.x=point.x;site.y=point.y;site.region=index.regionAt(point.x,point.y);const roll=seedHash(w.seed,site.spawnSlot,generation,91)/4294967296;
  site.level=1+weighted(wildLevelWeights(w.time),roll);const h=seedHash(w.seed,site.spawnSlot,generation,90)%100;site.resource=h<30?'food':h<55?'wood':h<75?'stone':h<85?'gold':'bandit';populateWild(w,site);invalidateSpatial(w);

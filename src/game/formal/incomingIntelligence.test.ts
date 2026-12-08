@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { battlefield, dispatch } from './combatTestSupport';
 import { build } from './developmentTestSupport';
 import { isMissionArmy } from './combatModel';
+import { UNIT_CATALOG } from './unitCatalog';
 import { armyId } from './ids';
 import { initialPolitics } from './politics';
 import { playerIncoming, projectPlayerIncoming } from '../incomingIntelligence';
@@ -35,6 +36,15 @@ describe('traditional intelligence: committed and scoped low-resolution alerts',
   w.factions[0].techIds=[...techs];
   expect(projectPlayerIncoming(w)[0]).toMatchObject({size,tendency:'infantry'});
   expect(incomingHintText(projectPlayerIncoming(w)[0])).not.toMatch(/\d/);
+ });
+ it('uses weighted combat population at the boundary while excluding scouts and support',()=>{
+  const siegeWeight=UNIT_CATALOG.catapult.population;
+  expect(siegeWeight).toBeGreaterThan(1);
+  const {w,a}=scenario({militia:100-siegeWeight,catapult:1,scout:900,baggage:600});
+  w.factions[0].techIds=['intel.watch','intel.analysis'];
+  expect(projectPlayerIncoming(w)[0]).toMatchObject({size:'medium',possibleSiege:true});
+  a.units.militia--;
+  expect(projectPlayerIncoming(w)[0]).toMatchObject({size:'small',possibleSiege:true});
  });
  it('does not claim a primary class on an exact mix tie',()=>{
   const {w}=scenario({archer:10,militia:10,scout:99,baggage:55});

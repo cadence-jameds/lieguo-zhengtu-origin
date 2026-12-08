@@ -17,7 +17,7 @@ export type PlayerIncomingAlert = IncomingHints & {
  armyId: ArmyId; cityId: CityId; ownerFactionId: FactionId; arrivalAt: number; composition?: string[];
 };
 
-// Proposed working values, not locked by v97 §8 or the C7 supplement.
+// Calibration approved for the first release by the project owner on 2026-12-08 (v97 §8).
 // Use battlefield population (combat and siege), never raw counts in the projection.
 const sizeCutoffs = [100, 500, 2000] as const;
 

@@ -1,5 +1,5 @@
-import {pruneCommandEvidence} from './commandEvidence';
-import {appendReceipt,commandHistory,copyHistory,pendingHistory,findReceipt,originalResult,normalizeOutcomeRevisions} from './commandLedger';
+import {observeCommandEvidence,pruneCommandEvidence} from './commandEvidence';
+import {beginReplayPendingMembership,endReplayPendingMembership,appendReceipt,commandHistory,copyHistory,pendingHistory,findReceipt,originalResult,normalizeOutcomeRevisions} from './commandLedger';
 import {endProtection,protectionNotice} from './protection';
 import {worldPaused} from './extinction';
 import {migrateV95Economy} from './economy';
@@ -30,6 +30,7 @@ import {resourceKeys} from './model';
 import {orderSchema,validateFormalWorld} from './schema';
 import {withDraftShipmentSyntax} from './shipmentSyntax';
 import {EventScheduler} from './scheduler';
+import {runReplayQueueDraft} from './replayQueueOverlay';
 import {applyEconomyCommand,handleEconomyEvent,settleCity,settleFaction,promoteCityQueues,RuleViolation} from './economy';
 import {spatial} from './spatial';
 import {startResearch,startAge,completeAge} from './research';
@@ -44,19 +45,36 @@ export function orderFingerprint(order:FormalOrder):string {
 function report(w:FormalWorld,title:string,text:string,owner:FactionId=w.playerFactionId):FormalReport {
  const sequence=w.sequences.report++;return{id:reportId(sequenceKey(sequence)),sequence,campaignId:w.campaignId,ownerFactionId:owner,at:w.time,category:'research',title,text};
 }
-type ReplayAdmission={receipts:Map<CommandId,CommandReceipt>;indexedReceipts:number;shareAutonomy:boolean;shareCityDraft:boolean;fullCommandClone:boolean};
+type ReplayAdmission={offline:boolean;receipts:Map<CommandId,CommandReceipt>;indexedReceipts:number;shareAutonomy:boolean;shareCityDraft:boolean;shippingPlainGraph:boolean;shareCommandFacts:boolean;completedResearch?:WeakSet<ResearchProject>;fullCommandClone:boolean};
 /** Scan once before the first replay command draft. Engine writers add fresh snapshots/records and IDs, never cross-domain objects. */
-function replayClonePolicy(current:FormalWorld):Pick<ReplayAdmission,'shareAutonomy'|'shareCityDraft'|'fullCommandClone'> {
- const readonly=1,autonomy=2,mutable=4,ownership=new WeakMap<object,number>(),owners=new WeakMap<object,number>();
+function replayClonePolicy(current:FormalWorld,offline:boolean):Pick<ReplayAdmission,'shareAutonomy'|'shareCityDraft'|'shippingPlainGraph'|'shareCommandFacts'|'completedResearch'|'fullCommandClone'> {
+ const readonly=1,autonomy=2,mutable=4,facts=8,ownership=new WeakMap<object,number>(),owners=new WeakMap<object,number>();
+ const duplicates=offline?new WeakSet<object>():undefined;
+ let researchGraphPlain=true;
  let fullCommandClone=false,shareAutonomy=!!current.autonomy,shareCityDraft=true,nextOwner=0;
+ const data=current.commandFacts;
+ const plain=(value:unknown)=>!!value&&typeof value==='object'&&Object.getPrototypeOf(value)===Object.prototype;
+ let shareCommandFacts=!!(offline&&data&&plain(data)&&data.format===1&&
+  Number.isSafeInteger(data.effects)&&data.effects>=0&&data.effects<Number.MAX_SAFE_INTEGER&&
+  Number.isSafeInteger(data.foregroundRevision)&&data.foregroundRevision>=0&&
+  [data.evidence,data.origins,data.minimumOrigins,data.governance,data.minimumGovernance].every(plain)&&
+  (data.replayReservations===undefined||plain(data.replayReservations)));
  const collect=(roots:unknown[],domain:number,descend=true)=>{
   for(const root of roots){
    const owner=++nextOwner,pending=[root];
    while(pending.length){
     const value=pending.pop();if(value===null||typeof value!=='object')continue;
     const priorOwner=owners.get(value);if(priorOwner!==undefined&&priorOwner!==owner)shareCityDraft=false;else owners.set(value,owner);
-    const previous=ownership.get(value)??0;if(previous&domain)continue;
-    const owned=previous|domain;ownership.set(value,owned);
+    const previous=ownership.get(value)??0,owned=previous|domain;
+    if(duplicates){
+     if(previous)duplicates.add(value);
+     // A Map/Set/etc. could hide a reference from Object.values.
+     if(!plain(value)&&!(Array.isArray(value)&&Object.getPrototypeOf(value)===Array.prototype))researchGraphPlain=false;
+    }
+    // A repeated evidence node (within facts or across roots) needs the existing clone.
+    if(shareCommandFacts&&((previous!==0&&owned&facts)||!plain(value)&&!Array.isArray(value)))shareCommandFacts=false;
+    if((previous&domain)===domain)continue;
+    ownership.set(value,owned);
     if(owned&readonly&&owned&(autonomy|mutable))fullCommandClone=true;
     if(owned&autonomy&&owned&mutable)shareAutonomy=false;
     if(descend)for(const child of Object.values(value))pending.push(child);
@@ -68,39 +86,141 @@ function replayClonePolicy(current:FormalWorld):Pick<ReplayAdmission,'shareAuton
  // Register containers separately so each city has its own owner; combat receipt rows keep their readonly domain.
  collect([current.cities,current.combat],mutable,false);
  const body={...current,ledger:undefined,cities:undefined,worldLayer:undefined,commandReceipts:undefined,completionReceipts:undefined,autonomy:undefined,combat:current.combat?{...current.combat,receipts:undefined}:current.combat};
+ if(offline){delete body.commandFacts;collect([data],mutable|facts);}
  collect(Object.values(body),mutable);
  collect(current.cities,mutable);
- return{fullCommandClone,shareAutonomy:shareAutonomy&&!fullCommandClone,shareCityDraft:shareCityDraft&&!fullCommandClone};
+ // Only initial completed identities are eligible. Do not trust newly completed
+ // shallow spreads (their former mutable nested objects were not audited here).
+ const completedResearch=duplicates&&researchGraphPlain&&!fullCommandClone?auditedCompletedResearch(current.researchProjects,duplicates,plain):undefined;
+ return{fullCommandClone,completedResearch,shippingPlainGraph:offline&&researchGraphPlain,shareCommandFacts:shareCommandFacts&&!fullCommandClone,shareAutonomy:shareAutonomy&&!fullCommandClone,shareCityDraft:shareCityDraft&&!fullCommandClone};
+}
+/** Completed projects are never edited by command handlers. Keep the original
+ * native graph clone if any candidate node is shared or has non-data shape. */
+function auditedCompletedResearch(projects:ResearchProject[],duplicates:WeakSet<object>,plain:(value:unknown)=>boolean){
+ if(!Array.isArray(projects)||Object.getPrototypeOf(projects)!==Array.prototype||duplicates.has(projects))return;
+ const selected=new WeakSet<ResearchProject>();let any=false;
+ for(const project of projects){
+  if(!plain(project)||!['funding','researching','completed'].includes(project.phase))return;
+  if(project.phase!=='completed')continue;
+  const pending:unknown[]=[project];
+  while(pending.length){
+   const value=pending.pop();
+   if(value===null||typeof value!=='object')continue;
+   if(duplicates.has(value)||!plain(value)&&!(Array.isArray(value)&&Object.getPrototypeOf(value)===Array.prototype))return;
+   for(const item of Object.values(value))pending.push(item);
+  }
+  selected.add(project);any=true;
+ }
+ return any?selected:undefined;
 }
 /** Only the isolated replay uses this draft. Commands never mutate worldLayer or existing receipt rows. */
-function cloneReplayCommandDraft(current:FormalWorld,shareAutonomy:boolean):FormalWorld {
- const body={...current,commandReceipts:[],completionReceipts:[]};delete body.ledger;
+function cloneReplayCommandDraft(current:FormalWorld,shareAutonomy:boolean,shareCommandFacts:boolean,completedResearch?:WeakSet<ResearchProject>):FormalWorld {
+ const body:Omit<FormalWorld,'researchProjects'>&{researchProjects:(ResearchProject|undefined)[]}={...current,commandReceipts:[],completionReceipts:[]};delete body.ledger;
  if(Object.hasOwn(current,'worldLayer'))body.worldLayer=undefined;
  if(shareAutonomy)body.autonomy=undefined;
+ if(shareCommandFacts)body.commandFacts=undefined;
  if(current.combat)body.combat={...current.combat,receipts:[]};
+ if(completedResearch)body.researchProjects=current.researchProjects.map(p=>completedResearch.has(p)?undefined:p);
  const w=structuredClone(body) as FormalWorld;
+ if(completedResearch)for(const [i,p] of current.researchProjects.entries())if(completedResearch.has(p))w.researchProjects[i]=p;
  copyHistory(current,w,true);w.completionReceipts=current.completionReceipts.slice();
  if(Object.hasOwn(current,'worldLayer'))w.worldLayer=current.worldLayer;
  if(shareAutonomy)w.autonomy=current.autonomy;
+ if(shareCommandFacts)w.commandFacts=current.commandFacts;
  if(current.combat)w.combat!.receipts=current.combat.receipts.slice();
  inheritMilitaryPower(current,w);return w;
 }
 /** These three handlers, lazy settlement and queue promotion write only this city, sequences and political cleanup. */
-function cloneReplayCityDraft(current:FormalWorld,index:number):FormalWorld {
+const offlineReplayCityIndex=new WeakMap<FormalWorld,number>();
+function cloneReplayCityDraft(current:FormalWorld,index:number,shareCommandFacts:boolean,offline:boolean):FormalWorld {
  const draft=structuredClone({city:current.cities[index],sequences:current.sequences,politics:current.politics});
- const w={...current,...(current.commandFacts?{commandFacts:structuredClone(current.commandFacts)}:{}),...(current.growthTasks?{growthTasks:structuredClone(current.growthTasks)}:{}),cities:current.cities.slice(),sequences:draft.sequences,commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
+ const w={...current,...(!shareCommandFacts&&current.commandFacts?{commandFacts:structuredClone(current.commandFacts)}:{}),...(current.growthTasks?{growthTasks:structuredClone(current.growthTasks)}:{}),cities:current.cities.slice(),sequences:draft.sequences,commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
  copyHistory(current,w,true);w.cities[index]=draft.city;if(Object.hasOwn(current,'politics'))w.politics=draft.politics;
+ // A V95 draft survives migration by identity. Remember only the city it actually cloned.
+ if(offline&&current.economyVersion===95)offlineReplayCityIndex.set(w,index);
  inheritMilitaryPower(current,w);return w;
+}
+/** Eligible project funding and manual logistics share the same two-city write set.
+ * All post-handler project/politics/victory effects are still isolated. This
+ * deliberately leaves both original gameplay and full scheduler copies intact. */
+function cloneReplayShippingDraft(current:FormalWorld,order:FormalOrder,replay:ReplayAdmission):FormalWorld|undefined{
+ const p=order.payload;
+ if((p.type!=='wonder.ship'&&p.type!=='logistics.dispatch'&&p.type!=='breakthrough.ship')||!replay.offline||!replay.shippingPlainGraph||
+    !replay.shareCityDraft||!replay.shareAutonomy||!replay.shareCommandFacts||current.economyVersion!==95)return;
+ let destinationId;
+ if(p.type==='wonder.ship'){
+  const project=current.largeProjects[0];
+  if(current.largeProjects.length!==1||project.projectId!==p.projectId||project.kind!=='world-wonder'||project.wonder?.phase!=='funding'||project.catchup||project.repair||project.breakthrough)return;
+  destinationId=project.initiatingCityId;
+ }else if(p.type==='breakthrough.ship'){
+  // Only one linked, completed wonder and one funding breakthrough. The real
+  // handler still authorizes the city/empire and checks available caravans and
+  // in-transit cargo. All project, politics, victory and queue reconciliation
+  // runs unchanged on the private roots below.
+  if(current.largeProjects.length!==2)return;
+  const project=current.largeProjects.find(x=>x.projectId===p.projectId),b=project?.breakthrough;
+  if(!project||project.kind!=='civilization-breakthrough'||project.owner.kind!=='empire'||b?.phase!=='funding'||b.recaptureRequired||
+     project.wonder||project.repair||project.catchup)return;
+  const wonder=current.largeProjects.find(x=>x.projectId===b.wonderProjectId&&x!==project);
+  if(!wonder||wonder.kind!=='world-wonder'||wonder.owner.kind!=='empire'||wonder.owner.empireId!==project.owner.empireId||
+     wonder.initiatingCityId!==project.initiatingCityId||wonder.wonder?.phase!=='completed'||
+     (wonder.wonder.integrity&&wonder.wonder.integrity!=='intact')||wonder.wonder.recaptureRequired||
+     wonder.breakthrough||wonder.repair||wonder.catchup)return;
+  destinationId=project.initiatingCityId;
+ }else{
+  // This first slice deliberately does not prove arbitrary project mixes.
+  if(current.largeProjects.length>1||current.largeProjects.some(x=>x.kind!=='world-wonder'||x.wonder?.phase!=='funding'||x.catchup||x.repair||x.breakthrough))return;
+  destinationId=p.destinationCityId;
+ }
+ const source=current.cities.findIndex(c=>c.id===p.cityId),destination=current.cities.findIndex(c=>c.id===destinationId);
+ if(source<0||destination<0)return;
+ const {source:sourceDraft,destination:destinationDraft,...draft}=structuredClone({source:current.cities[source],destination:current.cities[destination],
+  sequences:current.sequences,politics:current.politics,growthTasks:current.growthTasks,victory:current.victory,largeProjects:current.largeProjects});
+ const w={...current,...draft,cities:current.cities.slice(),commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
+ for(const root of ['politics','growthTasks','victory'] as const)if(!Object.hasOwn(current,root))delete w[root];
+ // Both handlers only append here. Arrival/return runs later on the adopted draft.
+ if(current.logistics)w.logistics=current.logistics.slice();
+ if(current.combat)w.combat={...current.combat,receipts:current.combat.receipts.slice()};
+ w.cities[source]=sourceDraft;w.cities[destination]=destinationDraft;
+ copyHistory(current,w,true);inheritMilitaryPower(current,w);return w;
+}
+/** Only AI wild raids and AI city scout/raids with already-inactive protection.
+ * No protection changes or edits to existing armies. Common reconciliation
+ * still runs on private project/politics/victory roots and the same scheduler. */
+function cloneReplayLimitedDispatchDraft(current:FormalWorld,order:FormalOrder,replay:ReplayAdmission):FormalWorld|undefined{
+ const p=order.payload;
+ if(p.type!=='army.dispatch'||p.wonderPriority||
+    order.issuerId===current.playerFactionId||!replay.offline||!replay.shippingPlainGraph||
+    !replay.shareCityDraft||!replay.shareAutonomy||!replay.shareCommandFacts||current.economyVersion!==95)return;
+ if(p.target.kind==='city'&&(p.mission==='scout'||p.mission==='raid')){
+  const f=current.factions.find(x=>x.id===order.issuerId);
+  // endProtection never writes the developer shield for a non-player. Also
+  // use the same absent-as-zero default and leave non-finite or active cases wide.
+  if(!f||!Number.isFinite(f.protectionUntil??0)||(f.protectionUntil??0)>current.time)return;
+ }else if(p.target.kind!=='wild'||p.mission!=='raid')return;
+ const index=current.cities.findIndex(c=>c.id===p.cityId&&c.ownerFactionId===order.issuerId);
+ if(index<0)return;
+ const {city,...privateRoots}=structuredClone({city:current.cities[index],sequences:current.sequences,politics:current.politics,
+  growthTasks:current.growthTasks,victory:current.victory,largeProjects:current.largeProjects});
+ const w={...current,...privateRoots,cities:current.cities.slice(),armies:current.armies.slice(),
+  commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
+ for(const root of ['politics','growthTasks','victory'] as const)if(!Object.hasOwn(current,root))delete w[root];
+ if(current.combat)w.combat={...current.combat,receipts:current.combat.receipts.slice()};
+ w.cities[index]=city;
+ offlineReplayCityIndex.set(w,index);
+ copyHistory(current,w,true);inheritMilitaryPower(current,w);return w;
 }
 function cloneOrderDraft(current:FormalWorld,order:FormalOrder,replay?:ReplayAdmission):FormalWorld {
  if(!replay)return cloneWorldDraft(current);
  if(replay.fullCommandClone)return cloneWorldDraft(current);
  const type=order.payload.type;
+ if(type==='army.dispatch'){const draft=cloneReplayLimitedDispatchDraft(current,order,replay);if(draft)return draft;}
+ if(type==='wonder.ship'||type==='logistics.dispatch'||type==='breakthrough.ship'){const draft=cloneReplayShippingDraft(current,order,replay);if(draft)return draft;}
  if(replay.shareCityDraft&&(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')){
   const index=current.cities.findIndex(city=>city.id===order.payload.cityId);
-  if(index>=0)return cloneReplayCityDraft(current,index);
+  if(index>=0)return cloneReplayCityDraft(current,index,replay.shareCommandFacts,replay.offline);
  }
- return cloneReplayCommandDraft(current,replay.shareAutonomy&&type!=='politics');
+ return cloneReplayCommandDraft(current,replay.shareAutonomy&&type!=='politics',replay.shareCommandFacts,replay.completedResearch);
 }
 function replayReceipt(current:FormalWorld,admission:ReplayAdmission,id:CommandId){
  if(current.ledger)return findReceipt(current,id);
@@ -111,12 +231,29 @@ function replayReceipt(current:FormalWorld,admission:ReplayAdmission,id:CommandI
  }
  return admission.receipts.get(id);
 }
-function replaySubmit():Submit {
+function replaySubmit(offline:boolean):Submit {
  // Logistics/clock-only replay needs no command draft policy. Inspect the
  // actual current graph once, immediately before its first command draft;
  // receipt indexing still starts at zero and follows the same replay order.
  let admission:ReplayAdmission|undefined;
- return(current,value)=>{admission??={receipts:new Map(),indexedReceipts:0,...replayClonePolicy(current)};return submitOrderDraft(current,value,admission);};
+ const submit:Submit=(current,value)=>{
+  if(!admission){
+   admission={offline,receipts:new Map(),indexedReceipts:0,...replayClonePolicy(current,offline)};
+   if(offline&&!admission.fullCommandClone)beginReplayPendingMembership(current);
+  }
+  return submitOrderDraft(current,value,admission);
+ };
+ // These audited city drafts do not inspect the materialized queue. The live
+ // replay heap can journal their changes instead of serializing both sides.
+ if(offline)submit.submitWithJournal=(current,order,s)=>{
+  const type=order.payload.type;
+  if(!admission||admission.fullCommandClone||!admission.shareCityDraft||!admission.shareAutonomy||!admission.shareCommandFacts||
+     !admission.shippingPlainGraph||current.economyVersion!==95||order.issuerId===current.playerFactionId||
+     !(type==='field.upgrade'||type==='building.upgrade'||type==='military.recruit')||
+     !current.cities.some(c=>c.id===order.payload.cityId))return;
+  return runReplayQueueDraft(s,draft=>submitOrderDraft(current,order,admission,draft),x=>x.ack?.status==='committed');
+ };
+ return submit;
 }
 /** Keep the original public validation boundary observable exactly once. */
 function validateFormalDraft(w:FormalWorld){return withDraftShipmentSyntax(w,()=>validateFormalWorld(w));}
@@ -124,7 +261,7 @@ function validateFormalDraft(w:FormalWorld){return withDraftShipmentSyntax(w,()=
 export function submitFormalOrder(current:FormalWorld,value:unknown):FormalTransition {
  return submitOrderDraft(current,value);
 }
-function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmission):FormalTransition {
+function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmission,journal?:EventScheduler):FormalTransition {
  const parsed=orderSchema.safeParse(value);
  if(!parsed.success)throw new Error('命令格式無效。');
  const order=parsed.data;
@@ -140,14 +277,34 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
  if(order.issuedWorldTime>current.time)return reject('命令時間超前於世界。');
  if(worldPaused(current)&&!['player.rebirth','player.end'].includes(order.payload.type))return reject('滅國期間世界已暫停。');
  const w=migrateV95Economy(cloneOrderDraft(current,order,replay)),reports:FormalReport[]=[];
+ if(journal){
+  if(!offlineReplayCityIndex.has(w))throw Error('Expected isolated city draft');
+  // A future handler needing the serialized queue must use the ordinary path.
+  // Guard this draft so it cannot accidentally act on the stale event array.
+  Object.defineProperty(w,'events',{configurable:true,enumerable:false,
+   get(){throw Error('Journaled command read the serialized event queue');},
+   set(){throw Error('Journaled command wrote the serialized event queue');},
+  });
+ }
+ // The outer offline reducer owns commandFacts after its initial clone. A command
+ // may read that graph, but only an accepted command writes evidence into it.
+ const deferEvidence=replay?.shareCommandFacts===true;
+ const appendOrderReceipt=()=>{
+  const receipt:CommandReceipt={commandId:order.commandId,issuerId:order.issuerId,fingerprint,committedRevision:w.revision,disposition:'applied'};
+  if(deferEvidence)commandHistory(w).push(receipt);else appendReceipt(w,receipt);
+  return receipt;
+ };
  const p=order.payload;
+ let offlineDraftScheduler:EventScheduler|undefined;
  if(order.issuerId===w.playerFactionId)syncGrowthTasks(w);
- const city=spatial(w).cities.get(p.cityId);
+ const narrowIndex=offlineReplayCityIndex.get(w);
+ const narrowCity=narrowIndex===undefined?undefined:w.cities[narrowIndex];
+ const city=narrowCity?.id===p.cityId?narrowCity:spatial(w).cities.get(p.cityId);
  if(p.type!=='player.rebirth'&&p.type!=='player.end'&&p.type!=='campaign.configure'&&(!city||city.ownerFactionId!==order.issuerId))return reject('只能操作自己實際控制的城市。');
  if(city&&!worldPaused(w)&&p.type!=='campaign.configure')settleCity(w,city);
  if(p.type==='player.rebirth'||p.type==='player.end'){try{const scheduler=replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events);applyExtinctionCommand(w,city,order,p,scheduler);w.events=scheduler.snapshot();
  // Restore the clock only on the accepted rebirth draft, after its active scheduler is captured.
- if(p.type==='player.rebirth')setClockMode(w,'foreground');w.revision++;appendReceipt(w,{commandId:order.commandId,issuerId:order.issuerId,fingerprint,committedRevision:w.revision,disposition:'applied'});if(!replay)validateFormalDraft(w);return{world:w,reports,ack:{commandId:order.commandId,status:'committed',revision:w.revision}};}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}}
+ if(p.type==='player.rebirth')setClockMode(w,'foreground');w.revision++;const receipt=appendOrderReceipt();if(!replay)validateFormalDraft(w);if(deferEvidence)observeCommandEvidence(w,receipt);return{world:w,reports,ack:{commandId:order.commandId,status:'committed',revision:w.revision}};}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}}
  if(!city)return reject('城市不存在。');
  if(p.type==='campaign.configure'){try{configureCampaign(w,order.issuerId,p);}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}}
  else if(p.type==='developer.configure'){try{configureDeveloper(w,city,p);}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}}
@@ -170,7 +327,7 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
   }
  }
  else {
-  try{const scheduler=replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events);
+  try{const scheduler=journal??(replay?EventScheduler.forReplay(w.events):new EventScheduler(w.events));
    if(p.type!=='construction.cancel'&&p.type!=='military.cancel')promoteCityQueues(w,city,scheduler);
    if(p.type==='modern.transfer.start'||p.type==='modern.emergency.start'||p.type==='modern.project.ship')applyCatchupCommand(w,city,order,p,scheduler);
    else if(p.type==='craftsman.move'||p.type==='craftsman.castle')applyExtinctionCommand(w,city,order,p,scheduler);
@@ -187,16 +344,24 @@ function submitOrderDraft(current:FormalWorld,value:unknown,replay?:ReplayAdmiss
    else if(p.type==='logistics.auto.set'||p.type==='logistics.configure')setAutoLogistics(w,city,p.rules,p.type==='logistics.configure'?p.settings:undefined);
    else if(p.type==='army.dispatch'||p.type==='army.recall'||p.type==='army.advance')applyArmyCommand(w,city,order,p,scheduler);
    else applyEconomyCommand(w,city,order,p,scheduler);
-   promoteCityQueues(w,city,scheduler);reconcileWonders(w,scheduler);reconcileCatchup(w,scheduler);reconcilePoliticalEvents(w,scheduler);w.events=scheduler.snapshot();}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}
+   promoteCityQueues(w,city,scheduler);reconcileWonders(w,scheduler);reconcileCatchup(w,scheduler);reconcilePoliticalEvents(w,scheduler);if(replay?.offline)offlineDraftScheduler=scheduler;else w.events=scheduler.snapshot();}catch(error){if(error instanceof RuleViolation)return reject(error.message);throw error;}
  }
- {if(p.type==='politics'||p.type==='military.modernize'||p.type==='military.disband'||p.type==='settlement.dispatch'||p.type==='settlement.cancel')invalidateMilitaryPower(w);const s=new EventScheduler(w.events);reconcileVictory(w,s);w.events=s.snapshot();}
+ {if(p.type==='politics'||p.type==='military.modernize'||p.type==='military.disband'||p.type==='settlement.dispatch'||p.type==='settlement.cancel')invalidateMilitaryPower(w);// This scheduler is private to the accepted command draft. Reconcile victory before
+  // its single canonical snapshot rather than rebuilding an already-validated heap.
+  const s=offlineDraftScheduler??new EventScheduler(w.events);reconcileVictory(w,s);if(!journal)w.events=s.snapshot();}
  if(p.type==='politics'&&p.action==='war')endProtection(w,order.issuerId,'主動宣戰');
  reports.push(...protectionNotice(current,w,order.issuerId),...diplomacyChanges(w,diplomacySnapshot(current)));
  w.revision++;
- appendReceipt(w,{commandId:order.commandId,issuerId:order.issuerId,fingerprint,committedRevision:w.revision,disposition:'applied'});
+ const written=appendOrderReceipt();
  recordGrowthCommand(w,order.issuerId,p);
+ // Growth tracking does not read commandFacts. Keep existing rows private until
+ // all potentially failing command work is done; no await or yield crosses here.
+ if(deferEvidence)observeCommandEvidence(w,written);
  // Replay admissions still use every command rule; the whole private draft is validated at its boundary.
  if(!replay)validateFormalDraft(w);
+ // The inner draft is adopted only by submitAutonomous. The outer replay
+ // keeps the live queue until it materializes the next ordinary/wire snapshot.
+ if(journal)delete (w as Partial<FormalWorld>).events;
  const ack:CommandAck={commandId:order.commandId,status:'committed',revision:w.revision};
  return{world:w,reports,ack};
 }
@@ -252,6 +417,7 @@ function advanceOneEvent(w:FormalWorld,scheduler:EventScheduler,reports:FormalRe
   if('cityId' in e){const c=spatial(w).cities.get(e.cityId);if(c)promoteCityQueues(w,c,scheduler);}
 }
 function finishFormalAdvance(current:FormalWorld,w:FormalWorld,scheduler:EventScheduler,reports:FormalReport[],target:number):FormalTransition {
+ endReplayPendingMembership(w);
   const beforeReconcile=diplomacySnapshot(w);reconcilePolitics(w);reports.push(...diplomacyChanges(w,beforeReconcile));reconcilePoliticalEvents(w,scheduler);w.time=worldPaused(w)?w.time:target;reconcileWonders(w,scheduler);reconcileVictory(w,scheduler);w.events=scheduler.snapshot();w.revision=current.revision+1;
  for(const r of pendingHistory(w))if(r.committedRevision>w.revision)r.committedRevision=w.revision;
  normalizeOutcomeRevisions(w);
@@ -262,7 +428,7 @@ export function advanceFormal(current:FormalWorld,target:number):FormalTransitio
  if(!Number.isSafeInteger(target)||target<current.time)throw new Error('世界時間無效。');
  if(worldPaused(current))return{world:current,reports:[]};
  if(target===current.time&&(!current.events.length||current.events.every(e=>e.at>target)))return{world:current,reports:[]};
- const w=migrateV95Economy(reconcileExileSites(cloneWorldDraft(current))),scheduler=EventScheduler.forReplay(w.events),reports:FormalReport[]=[],submit=replaySubmit();syncGrowthTasks(w);reconcileVictory(w,scheduler);
+ const w=migrateV95Economy(reconcileExileSites(cloneWorldDraft(current))),scheduler=EventScheduler.forReplay(w.events),reports:FormalReport[]=[],submit=replaySubmit(current.clockMode==='offline');syncGrowthTasks(w);reconcileVictory(w,scheduler);
  while(!worldPaused(w)&&scheduler.peek()&&scheduler.peek()!.at<=target)advanceOneEvent(w,scheduler,reports,submit);
  return finishFormalAdvance(current,w,scheduler,reports,target);
 }
@@ -277,7 +443,7 @@ export async function advanceFormalCooperative(current:FormalWorld,target:number
  // A queued input can start T1 before an expensive private-draft clone. This
  // checkpoint has no event/world mutations; the fixed logical target is kept.
  if(options.yieldBeforeStart)await(options.yieldControl?.('start')??new Promise<void>(resolve=>setTimeout(resolve,0)));
- const w=migrateV95Economy(reconcileExileSites(cloneWorldDraft(current))),scheduler=EventScheduler.forReplay(w.events),reports:FormalReport[]=[],submit=replaySubmit();syncGrowthTasks(w);reconcileVictory(w,scheduler);
+ const w=migrateV95Economy(reconcileExileSites(cloneWorldDraft(current))),scheduler=EventScheduler.forReplay(w.events),reports:FormalReport[]=[],submit=replaySubmit(current.clockMode==='offline');syncGrowthTasks(w);reconcileVictory(w,scheduler);
  let processed=0,lastYield=performance.now();
  while(!worldPaused(w)&&scheduler.peek()&&scheduler.peek()!.at<=target){
   advanceOneEvent(w,scheduler,reports,submit);processed++;
