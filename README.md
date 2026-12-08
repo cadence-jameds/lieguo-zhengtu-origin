@@ -48,6 +48,8 @@
 
 ## 開發與文件
 
+[專案文件索引與收尾清單](docs/README.md) · [分支盤點](docs/maintenance/BRANCH_INVENTORY.md) · [多語言接入準備](docs/localization/README.md)
+
 需要 Node.js 22.13 以上：
 
 ```bash
