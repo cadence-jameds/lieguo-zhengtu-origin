@@ -55,4 +55,12 @@ def accepts(path, predecessor, root=ROOT):
         return True
     from hud_pictogram_successor import accepts as hud
     from administration_tech_successor import accepts as administration
-    return hud(path, RESULTS[path], root) or administration(path, RESULTS[path], root)
+    if hud(path, RESULTS[path], root) or administration(path, RESULTS[path], root):
+        return True
+    if path != 'src/game/presentation/LegionView.tsx':
+        return False
+    # The incoming-intelligence UI retains the political nesting and changes
+    # only this Legion view. The successor requires the exact predecessor
+    # and the independently pinned result bytes.
+    from traditional_incoming_intelligence_successor import accepts as intelligence
+    return intelligence(path, RESULTS[path], root)
