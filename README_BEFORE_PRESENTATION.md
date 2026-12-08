@@ -110,4 +110,4 @@ PR [#3](https://github.com/cadence-jameds/lieguo-zhengtu-origin/pull/3)、[#17](
 
 ## 歷史文件
 
-[README_V0.30.11.md](README_V0.30.11.md)、[README_V0.30.10.md](README_V0.30.10.md)、[README_PLAYABLE.md](README_PLAYABLE.md) 與 [早期 README](docs/archive/README_pre_v03010.md) 保留各版操作、可玩包與驗證歷史，其中版本、玩法和發布狀態不一定適用目前版本。最新操作與 Pages 狀態請以本 README 及目前原始碼為準。
+[README_V0.30.11.md](docs/archive/readme/README_V0.30.11.md)、[README_V0.30.10.md](docs/archive/readme/README_V0.30.10.md)、[README_PLAYABLE.md](README_PLAYABLE.md) 與 [早期 README](docs/archive/README_pre_v03010.md) 保留各版操作、可玩包與驗證歷史，其中版本、玩法和發布狀態不一定適用目前版本。最新操作與 Pages 狀態請以本 README 及目前原始碼為準。
