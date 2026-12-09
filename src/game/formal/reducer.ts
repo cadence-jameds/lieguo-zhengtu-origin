@@ -140,6 +140,18 @@ function cloneReplayCityDraft(current:FormalWorld,index:number,shareCommandFacts
  if(offline&&current.economyVersion===95)offlineReplayCityIndex.set(w,index);
  inheritMilitaryPower(current,w);return w;
 }
+function isolatedShippingBreakthrough(current:FormalWorld,projectId?:import('./ids').ProjectId){
+  if(current.largeProjects.length!==2)return;
+  const project=current.largeProjects.find(x=>x.kind==='civilization-breakthrough'&&(projectId===undefined||x.projectId===projectId)),b=project?.breakthrough;
+  if(!project||project.kind!=='civilization-breakthrough'||project.owner.kind!=='empire'||b?.phase!=='funding'||b.recaptureRequired||
+     project.wonder||project.repair||project.catchup)return;
+  const wonder=current.largeProjects.find(x=>x.projectId===b.wonderProjectId&&x!==project);
+  if(!wonder||wonder.kind!=='world-wonder'||wonder.owner.kind!=='empire'||wonder.owner.empireId!==project.owner.empireId||
+     wonder.initiatingCityId!==project.initiatingCityId||wonder.wonder?.phase!=='completed'||
+     (wonder.wonder.integrity&&wonder.wonder.integrity!=='intact')||wonder.wonder.recaptureRequired||
+     wonder.breakthrough||wonder.repair||wonder.catchup)return;
+  return project;
+}
 /** Eligible project funding and manual logistics share the same two-city write set.
  * All post-handler project/politics/victory effects are still isolated. This
  * deliberately leaves both original gameplay and full scheduler copies intact. */
@@ -157,19 +169,13 @@ function cloneReplayShippingDraft(current:FormalWorld,order:FormalOrder,replay:R
   // handler still authorizes the city/empire and checks available caravans and
   // in-transit cargo. All project, politics, victory and queue reconciliation
   // runs unchanged on the private roots below.
-  if(current.largeProjects.length!==2)return;
-  const project=current.largeProjects.find(x=>x.projectId===p.projectId),b=project?.breakthrough;
-  if(!project||project.kind!=='civilization-breakthrough'||project.owner.kind!=='empire'||b?.phase!=='funding'||b.recaptureRequired||
-     project.wonder||project.repair||project.catchup)return;
-  const wonder=current.largeProjects.find(x=>x.projectId===b.wonderProjectId&&x!==project);
-  if(!wonder||wonder.kind!=='world-wonder'||wonder.owner.kind!=='empire'||wonder.owner.empireId!==project.owner.empireId||
-     wonder.initiatingCityId!==project.initiatingCityId||wonder.wonder?.phase!=='completed'||
-     (wonder.wonder.integrity&&wonder.wonder.integrity!=='intact')||wonder.wonder.recaptureRequired||
-     wonder.breakthrough||wonder.repair||wonder.catchup)return;
+  const project=isolatedShippingBreakthrough(current,p.projectId);
+  if(!project)return;
   destinationId=project.initiatingCityId;
  }else{
   // This first slice deliberately does not prove arbitrary project mixes.
-  if(current.largeProjects.length>1||current.largeProjects.some(x=>x.kind!=='world-wonder'||x.wonder?.phase!=='funding'||x.catchup||x.repair||x.breakthrough))return;
+  if((current.largeProjects.length>1||current.largeProjects.some(x=>x.kind!=='world-wonder'||x.wonder?.phase!=='funding'||x.catchup||x.repair||x.breakthrough))&&
+     !isolatedShippingBreakthrough(current))return;
   destinationId=p.destinationCityId;
  }
  const source=current.cities.findIndex(c=>c.id===p.cityId),destination=current.cities.findIndex(c=>c.id===destinationId);

@@ -6,6 +6,7 @@ BASE = '68801cd691b9554e2af6ba454fc1b1272f267a6e'
 OVERLAY = 'src/game/formal/replayQueueOverlay.ts'
 AUTONOMY = 'src/game/formal/autonomy.ts'
 REDUCER = 'src/game/formal/reducer.ts'
+SHIPPING_SUCCESSOR = '8c986f9d5606221678367c2dd642540d0e8a32bbcf20553326b2cbdb36a33009'
 PINS = {
     AUTONOMY: (
         'b7ef19bd5d1231f4e5f7454ce3daa5a2f696de9205b41de86b1ec09c8a9f2af9',
@@ -23,7 +24,14 @@ def continues_file(path, predecessor, root: Path):
     if not pair or predecessor != pair[0]:
         return False
     target = root / path
-    return target.is_file() and sha256(target.read_bytes()).hexdigest() == pair[1]
+    if not target.is_file():
+        return False
+    digest = sha256(target.read_bytes()).hexdigest()
+    # Keep the original accepted runtime and pin this later shipping-only successor.
+    return digest == pair[1] or (
+        path == REDUCER
+        and digest == SHIPPING_SUCCESSOR
+    )
 
 OVERLAY_SHA = '3a44e802f1061098f621dacdf98d6574f667e9eb21ea1edf4d27f6d57848379f'
 
