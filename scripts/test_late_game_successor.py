@@ -120,7 +120,7 @@ class LateGameSuccessorTests(unittest.TestCase):
         self.assertTrue(gate.validate(self.root))
 
     def test_offline_queue_journal_requires_exact_path_and_prior_bytes(self):
-        from offline_city_queue_journal_successor import BASE, OVERLAY, PINS, REDUCER, SHIPPING_SUCCESSOR, continues_file, matches_overlay
+        from offline_city_queue_journal_successor import BASE, OVERLAY, PINS, REDUCER, SHIPPING_SUCCESSOR, WONDER_SHIPMENT_SUCCESSOR, continues_file, matches_overlay
         historical = gate.exact_scope()[0]
         for path, (before, after) in PINS.items():
             target = self.root / path
@@ -135,8 +135,13 @@ class LateGameSuccessorTests(unittest.TestCase):
                 target.write_bytes(published)
                 self.assertTrue(continues_file(path, before, self.root))
                 self.assertTrue(gate.accepts(path, upstream, self.root))
+                shipping = gate.previous('e03b9b28a6cbcf29f284e1186da587cab56f0c4b', path)
+                self.assertEqual(gate.sha(shipping), SHIPPING_SUCCESSOR)
+                target.write_bytes(shipping)
+                self.assertTrue(continues_file(path, before, self.root))
+                self.assertTrue(gate.accepts(path, upstream, self.root))
                 target.write_bytes(exact)
-                self.assertEqual(gate.sha(exact), SHIPPING_SUCCESSOR)
+                self.assertEqual(gate.sha(exact), WONDER_SHIPMENT_SUCCESSOR)
             else:
                 self.assertEqual(gate.sha(exact), after)
             self.assertTrue(continues_file(path, before, self.root))

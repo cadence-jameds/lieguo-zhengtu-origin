@@ -45,9 +45,9 @@ export function orderFingerprint(order:FormalOrder):string {
 function report(w:FormalWorld,title:string,text:string,owner:FactionId=w.playerFactionId):FormalReport {
  const sequence=w.sequences.report++;return{id:reportId(sequenceKey(sequence)),sequence,campaignId:w.campaignId,ownerFactionId:owner,at:w.time,category:'research',title,text};
 }
-type ReplayAdmission={offline:boolean;receipts:Map<CommandId,CommandReceipt>;indexedReceipts:number;shareAutonomy:boolean;shareCityDraft:boolean;shippingPlainGraph:boolean;shareCommandFacts:boolean;completedResearch?:WeakSet<ResearchProject>;fullCommandClone:boolean};
+type ReplayAdmission={offline:boolean;receipts:Map<CommandId,CommandReceipt>;indexedReceipts:number;shareAutonomy:boolean;shareCityDraft:boolean;shippingPlainGraph:boolean;shareWonderShipmentRows:boolean;shareCommandFacts:boolean;completedResearch?:WeakSet<ResearchProject>;fullCommandClone:boolean};
 /** Scan once before the first replay command draft. Engine writers add fresh snapshots/records and IDs, never cross-domain objects. */
-function replayClonePolicy(current:FormalWorld,offline:boolean):Pick<ReplayAdmission,'shareAutonomy'|'shareCityDraft'|'shippingPlainGraph'|'shareCommandFacts'|'completedResearch'|'fullCommandClone'> {
+function replayClonePolicy(current:FormalWorld,offline:boolean):Pick<ReplayAdmission,'shareAutonomy'|'shareCityDraft'|'shippingPlainGraph'|'shareWonderShipmentRows'|'shareCommandFacts'|'completedResearch'|'fullCommandClone'> {
  const readonly=1,autonomy=2,mutable=4,facts=8,ownership=new WeakMap<object,number>(),owners=new WeakMap<object,number>();
  const duplicates=offline?new WeakSet<object>():undefined;
  let researchGraphPlain=true;
@@ -92,7 +92,21 @@ function replayClonePolicy(current:FormalWorld,offline:boolean):Pick<ReplayAdmis
  // Only initial completed identities are eligible. Do not trust newly completed
  // shallow spreads (their former mutable nested objects were not audited here).
  const completedResearch=duplicates&&researchGraphPlain&&!fullCommandClone?auditedCompletedResearch(current.researchProjects,duplicates,plain):undefined;
- return{fullCommandClone,completedResearch,shippingPlainGraph:offline&&researchGraphPlain,shareCommandFacts:shareCommandFacts&&!fullCommandClone,shareAutonomy:shareAutonomy&&!fullCommandClone,shareCityDraft:shareCityDraft&&!fullCommandClone};
+ // Reject intra-project aliases too: a reused old shipment node may be
+ // reachable through a field reconciled on this same draft. Native new
+ // shipment records own their resources and authorization snapshots.
+ const shareWonderShipmentRows=!!duplicates&&researchGraphPlain&&!fullCommandClone&&current.largeProjects.every(project=>{
+  if(project.kind!=='world-wonder')return true;
+  const pending:unknown[]=[project.shipments];
+  while(pending.length){
+   const value=pending.pop();
+   if(!value||typeof value!=='object')continue;
+   if(duplicates.has(value))return false;
+   for(const child of Object.values(value))pending.push(child);
+  }
+  return true;
+ });
+ return{fullCommandClone,completedResearch,shareWonderShipmentRows,shippingPlainGraph:offline&&researchGraphPlain,shareCommandFacts:shareCommandFacts&&!fullCommandClone,shareAutonomy:shareAutonomy&&!fullCommandClone,shareCityDraft:shareCityDraft&&!fullCommandClone};
 }
 /** Completed projects are never edited by command handlers. Keep the original
  * native graph clone if any candidate node is shared or has non-data shape. */
@@ -180,8 +194,12 @@ function cloneReplayShippingDraft(current:FormalWorld,order:FormalOrder,replay:R
  }
  const source=current.cities.findIndex(c=>c.id===p.cityId),destination=current.cities.findIndex(c=>c.id===destinationId);
  if(source<0||destination<0)return;
+ // Only the single funding wonder dispatch appends to this isolated ledger.
+ const wonderShip=p.type==='wonder.ship'&&replay.shareWonderShipmentRows?current.largeProjects[0]:undefined;
  const {source:sourceDraft,destination:destinationDraft,...draft}=structuredClone({source:current.cities[source],destination:current.cities[destination],
-  sequences:current.sequences,politics:current.politics,growthTasks:current.growthTasks,victory:current.victory,largeProjects:current.largeProjects});
+  sequences:current.sequences,politics:current.politics,growthTasks:current.growthTasks,victory:current.victory,
+  largeProjects:wonderShip?[{...wonderShip,shipments:[]}]:current.largeProjects});
+ if(wonderShip)draft.largeProjects[0].shipments=wonderShip.shipments.slice();
  const w={...current,...draft,cities:current.cities.slice(),commandReceipts:[] as CommandReceipt[],completionReceipts:current.completionReceipts.slice()};
  for(const root of ['politics','growthTasks','victory'] as const)if(!Object.hasOwn(current,root))delete w[root];
  // Both handlers only append here. Arrival/return runs later on the adopted draft.
